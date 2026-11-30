@@ -16,6 +16,7 @@
 
 #include "chDisplaySurface.h"
 #include "chInputPlatform.h"
+#include "chLogger.h"
 
 namespace chEngineSDK {
 

@@ -11,7 +11,6 @@
 
 #include "chIGraphicsAPI.h"
 #include "chITexture.h"
-#include "chITextureView.h"
 
 namespace chEngineSDK {
 

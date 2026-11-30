@@ -11,7 +11,6 @@
 
 #include <cstring>
 
-#include "chAssetManager.h"
 #include "chFileSystem.h"
 #include "chIGraphicsAPI.h"
 #include "chLogger.h"

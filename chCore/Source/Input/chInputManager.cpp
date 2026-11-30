@@ -15,6 +15,7 @@
 #include "chConsoleVariable.h"
 #include "chEnginePaths.h"
 #include "chInputPlatform.h"
+#include "chLogger.h"
 #include "chMath.h"
 #include "chPath.h"
 #include "chStringUtils.h"

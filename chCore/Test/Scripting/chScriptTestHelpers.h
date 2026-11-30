@@ -8,13 +8,11 @@
 /************************************************************************/
 #pragma once
 
-#include "chLogger.h"
 #include "chScriptAsset.h"
 #include "chScriptManager.h"
 #include "chStringUtils.h"
 #include "chUUID.h"
 
-#include "catch.hpp"
 
 namespace chEngineSDK {
 

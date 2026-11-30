@@ -12,7 +12,6 @@
 #include "chITextureView.h"
 #include "chRenderGraph.h"
 
-#include "catch.hpp"
 
 namespace chEngineSDK {
 

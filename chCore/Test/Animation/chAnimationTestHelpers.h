@@ -18,7 +18,6 @@
 #include "chUUID.h"
 #include "chModelTestHelpers.h"
 
-#include "catch.hpp"
 
 namespace chEngineSDK {
 

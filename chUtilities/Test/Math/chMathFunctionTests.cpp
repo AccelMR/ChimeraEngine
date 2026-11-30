@@ -10,15 +10,9 @@
 #include <limits>
 
 #include "chAngle.h"
-#include "chFileStream.h"
-#include "chFileSystem.h"
 #include "chFloat16.h"
-#include "chLogger.h"
 #include "chMath.h"
-#include "chPath.h"
 #include "chRandom.h"
-#include "chStringUtils.h"
-#include "chUnicode.h"
 
 #include "catch.hpp"
 

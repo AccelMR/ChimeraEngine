@@ -8,9 +8,6 @@
 /************************************************************************/
 #include "chAngle.h"
 #include "chCamera.h"
-#include "chGraphicsTypes.h"
-#include "chITexture.h"
-#include "chITextureView.h"
 #include "chMath.h"
 #include "chShadowRenderer.h"
 #include "chShapeOverlap.h"

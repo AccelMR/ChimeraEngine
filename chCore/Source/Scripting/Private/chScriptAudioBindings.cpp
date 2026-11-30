@@ -14,7 +14,6 @@
 #include "chAudioManager.h"
 #include "chAudioSourceComponent.h"
 #include "chGameObject.h"
-#include "chMath.h"
 #include "chPath.h"
 #include "chScriptManager.h"
 #include "chScriptMathTypes.h"

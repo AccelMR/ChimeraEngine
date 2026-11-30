@@ -9,7 +9,6 @@
 /************************************************************************/
 #include "chMaterialInstanceAsset.h"
 
-#include "chAlgorithm.h"
 #include "chAssetFile.h"
 #include "chAssetManager.h"
 #include "chFileStream.h"

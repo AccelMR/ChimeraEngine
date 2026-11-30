@@ -26,7 +26,6 @@
 #include "chMatrix4.h"
 #include "chScene.h"
 #include "chSpriteDraw.h"
-#include "chSpriteShader.h"
 
 namespace chEngineSDK {
 

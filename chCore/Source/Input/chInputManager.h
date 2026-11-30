@@ -14,7 +14,7 @@
 #include "chDisplayEvent.h"
 #include "chEventSystem.h"
 #include "chInputState.h"
-#include "chLogger.h"
+#include "chLogDeclaration.h"
 #include "chModule.h"
 
 namespace chEngineSDK {

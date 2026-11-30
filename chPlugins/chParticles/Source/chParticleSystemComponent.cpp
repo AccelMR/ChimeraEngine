@@ -9,7 +9,6 @@
 /************************************************************************/
 #include "chParticleSystemComponent.h"
 
-#include <bit>
 
 #include "chAlgorithm.h"
 #include "chAngle.h"
@@ -26,7 +25,6 @@
 #include "chSpriteAtlasAsset.h"
 #include "chSpriteDraw.h"
 #include "chSpriteMaterialAsset.h"
-#include "chSpriteShader.h"
 #include "chTextureAsset.h"
 
 namespace chEngineSDK {

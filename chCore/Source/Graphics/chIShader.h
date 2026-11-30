@@ -12,7 +12,6 @@
 #pragma once
 
 #include "chPrerequisitesCore.h"
-#include "chGraphicsTypes.h"
 
 namespace chEngineSDK {
 class UUID;

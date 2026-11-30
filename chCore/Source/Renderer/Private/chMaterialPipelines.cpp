@@ -10,7 +10,6 @@
 
 #include "chMaterialPipelines.h"
 
-#include "chIPipeline.h"
 #include "chPipelineCache.h"
 
 namespace chEngineSDK {

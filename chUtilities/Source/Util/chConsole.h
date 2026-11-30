@@ -17,7 +17,7 @@
 
 #if USING(CH_CONSOLE)
 
-#include "chLogger.h"
+#include "chLogDeclaration.h"
 
 CH_LOG_DECLARE_EXTERN(CH_UTILITY_EXPORT, ConsoleLog);
 

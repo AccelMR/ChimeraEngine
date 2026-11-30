@@ -25,7 +25,6 @@
 #include "chGameObject.h"
 #include "chLogger.h"
 #include "chMath.h"
-#include "chModel.h"
 #include "chModelAsset.h"
 #include "chModelComponent.h"
 #include "chModelPreview.h"

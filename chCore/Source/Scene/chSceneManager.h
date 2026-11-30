@@ -12,7 +12,7 @@
 #include "chPrerequisitesCore.h"
 #include "chModule.h"
 
-#include "chLogger.h"
+#include "chLogDeclaration.h"
 #include "chScene.h"
 #include "chUUID.h"
 

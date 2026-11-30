@@ -13,12 +13,10 @@
 #include "chIBuffer.h"
 #include "chICommandList.h"
 #include "chIGraphicsAPI.h"
-#include "chIPipeline.h"
 #include "chISampler.h"
 #include "chIShader.h"
 #include "chMaterial.h"
 #include "chMatrix4.h"
-#include "chMesh.h"
 #include "chRenderItem.h"
 
 namespace chEngineSDK {

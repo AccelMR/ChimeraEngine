@@ -18,7 +18,6 @@
 #include "chEditorCamera.h"
 #include "chCoreComponentEditors.h"
 #include "chEditorScene.h"
-#include "chEditorTheme.h"
 #include "chConsoleVariable.h"
 #include "chInputManager.h"
 #include "chDynamicLibManager.h"
@@ -31,9 +30,7 @@
 #include "chIGraphicsAPI.h"
 #include "chISwapChain.h"
 #include "chITexture.h"
-#include "chITextureView.h"
 #include "chImGuiRenderer.h"
-#include "chLightComponent.h"
 #include "chLogger.h"
 #include "chMath.h"
 #include "chModelAsset.h"
@@ -92,7 +89,6 @@
 #include "../../Content/Fonts/IconsFontAwsome5.h"
 
 #if USING(CH_DISPLAY_SDL3)
-#include "imgui_impl_sdl3.h"
 #include <SDL3/SDL_mouse.h>
 #include <SDL3/SDL_video.h>
 #endif // USING(CH_DISPLAY_SDL3)

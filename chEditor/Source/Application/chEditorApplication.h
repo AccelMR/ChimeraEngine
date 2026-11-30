@@ -16,7 +16,6 @@
 #include "chSceneRenderer.h"
 #include "chViewportTools.h"
 
-#include "chUUID.h"
 
 struct ImVec4;
 

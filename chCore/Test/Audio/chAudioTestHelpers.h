@@ -13,7 +13,6 @@
 #include "chStringUtils.h"
 #include "chUUID.h"
 
-#include "catch.hpp"
 
 namespace chEngineSDK {
 

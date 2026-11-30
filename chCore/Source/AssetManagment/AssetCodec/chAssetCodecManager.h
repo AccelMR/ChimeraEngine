@@ -8,7 +8,6 @@ CH_LOG_DECLARE_EXTERN(CH_CORE_EXPORT, AssetCodecSystem);
 
 #include "chAssetCodec.h"
 #include "chAssetCodecRegistry.h"
-#include "chEventSystem.h"
 #include "chModule.h"
 #include "chTextureCooker.h"
 

@@ -11,7 +11,7 @@
 
 #include "chPrerequisitesCore.h"
 
-#include "chLogger.h"
+#include "chLogDeclaration.h"
 #include "chModule.h"
 #include "chScriptProperty.h"
 #include "chUUID.h"

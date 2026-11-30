@@ -17,7 +17,6 @@
 #include "chTypeTraits.h"
 #include "chIAsset.h"
 
-#include "chModel.h"
 #include "chModelAsset.h"
 #include "chUUID.h"
 

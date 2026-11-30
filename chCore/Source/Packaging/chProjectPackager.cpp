@@ -10,7 +10,6 @@
 #include "chProjectPackager.h"
 
 #if USING(CH_EDITOR)
-#include "chAssetFile.h"
 #include "chAssetManifest.h"
 #include "chPakArchive.h"
 #include "chScriptAsset.h"

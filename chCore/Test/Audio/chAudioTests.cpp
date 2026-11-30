@@ -6,13 +6,11 @@
  * @brief Tests of audio clips, the audio manager and AudioSourceComponent.
  */
 /************************************************************************/
-#include "chAssetMeta.h"
 #include "chAudioClipAsset.h"
 #include "chAudioManager.h"
 #include "chAudioSourceComponent.h"
 #include "chComponentRegister.h"
 #include "chFileStream.h"
-#include "chGraphicsTypes.h"
 #include "chMath.h"
 #include "chScene.h"
 #include "chStringUtils.h"

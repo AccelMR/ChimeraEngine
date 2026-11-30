@@ -14,7 +14,6 @@
 
 #if USING(CH_CODECS)
 
-#include "chAlgorithm.h"
 #include "chAnimationClip.h"
 #include "chAnimationClipAsset.h"
 #include "chAssetCodecManager.h"
@@ -26,6 +25,7 @@
 #include "chMatrix4.h"
 #include "chMesh.h"
 #include "chMeshSplit.h"
+#include "chModel.h"
 #include "chModelAsset.h"
 #include "chSkeleton.h"
 #include "chSkeletonAsset.h"

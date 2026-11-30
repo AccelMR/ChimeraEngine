@@ -12,6 +12,7 @@
 #include "chAlgorithm.h"
 #include "chCameraComponent.h"
 #include "chFrustum.h"
+#include "chLogger.h"
 #include "chMath.h"
 #include "chMesh.h"
 #include "chPostProcessComponent.h"

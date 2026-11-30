@@ -6,10 +6,8 @@
  * @brief Tests of maps and sublevels.
  */
 /************************************************************************/
-#include "chCamera.h"
 #include "chCameraComponent.h"
 #include "chGameObjectSerializer.h"
-#include "chLightComponent.h"
 #include "chScene.h"
 #include "chSceneHistory.h"
 #include "chScriptManager.h"

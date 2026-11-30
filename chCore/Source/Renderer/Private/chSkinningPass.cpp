@@ -11,7 +11,6 @@
 #include "chIBuffer.h"
 #include "chICommandList.h"
 #include "chIGraphicsAPI.h"
-#include "chIPipeline.h"
 #include "chMath.h"
 #include "chMesh.h"
 #include "chRenderGraph.h"

@@ -9,6 +9,7 @@
 /************************************************************************/
 #include "chScriptApi.h"
 
+#include "chLogger.h"
 #include "chScriptManager.h"
 #include "chStringUtils.h"
 

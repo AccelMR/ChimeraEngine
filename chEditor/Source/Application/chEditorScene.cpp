@@ -23,7 +23,6 @@
 #include "chLightComponent.h"
 #include "chSkyLightComponent.h"
 #include "chLogger.h"
-#include "chModelComponent.h"
 #include "chPrefabAsset.h"
 #include "chQuaternion.h"
 #include "chRotator.h"

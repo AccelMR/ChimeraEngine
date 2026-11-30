@@ -15,7 +15,6 @@
 #include "chICommandList.h"
 #include "chIGraphicsAPI.h"
 #include "chIPipeline.h"
-#include "chIShader.h"
 #include "chMath.h"
 
 #if USING(CH_DEBUG_DRAW)

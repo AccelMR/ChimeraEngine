@@ -9,13 +9,11 @@
 #include <chrono>
 
 #include "chAngle.h"
-#include "chAssetMeta.h"
 #include "chBox.h"
 #include "chCamera.h"
 #include "chFileStream.h"
 #include "chFont.h"
 #include "chFontAsset.h"
-#include "chGraphicsTypes.h"
 #include "chLinearColor.h"
 #include "chLogger.h"
 #include "chMath.h"

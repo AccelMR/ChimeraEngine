@@ -7,15 +7,12 @@
  */
 /************************************************************************/
 #include "chAngle.h"
-#include "chAssetMeta.h"
 #include "chBox.h"
 #include "chComponentRegister.h"
 #include "chFileStream.h"
 #include "chGameObjectSerializer.h"
-#include "chGraphicsTypes.h"
 #include "chLightComponent.h"
 #include "chLinearColor.h"
-#include "chMaterial.h"
 #include "chMaterialAsset.h"
 #include "chMatrixHelpers.h"
 #include "chMesh.h"

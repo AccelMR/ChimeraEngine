@@ -21,7 +21,6 @@
 #include "chAngle.h"
 #include "chRotator.h"
 #include "chVector3.h"
-#include "chVector4.h"
 
 namespace chEngineSDK {
 
