@@ -14,7 +14,6 @@
 #include "chLightComponent.h"
 #include "chLinearColor.h"
 #include "chMath.h"
-#include "chMesh.h"
 #include "chModel.h"
 #include "chModelAsset.h"
 #include "chModelComponent.h"

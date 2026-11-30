@@ -12,7 +12,6 @@
 
 #include "chPrerequisitesCore.h"
 
-#include "chDisplayEvent.h"
 #include "chEventSystem.h"
 #include "chModule.h"
 

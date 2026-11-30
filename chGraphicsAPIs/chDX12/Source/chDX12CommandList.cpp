@@ -9,7 +9,6 @@
 /************************************************************************/
 #include "chDX12CommandList.h"
 
-#include "chDX12API.h"
 #include "chDX12Buffer.h"
 #include "chDX12Pipeline.h"
 #include "chDX12Texture.h"

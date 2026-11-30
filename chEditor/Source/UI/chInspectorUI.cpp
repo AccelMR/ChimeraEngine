@@ -10,7 +10,6 @@
 
 #include "chInspectorUI.h"
 
-#include "chAnimationClip.h"
 #include "chAnimationClipAsset.h"
 #include "chAnimationGraphAsset.h"
 #include "chAnimationTimelineUI.h"
@@ -27,7 +26,6 @@
 #include "chITexture.h"
 #include "chImGuiRenderer.h"
 #include "chLightComponent.h"
-#include "chLogger.h"
 #include "chMaterialEditorUI.h"
 #include "chMaterialInterfaceAsset.h"
 #include "chModel.h"
@@ -44,7 +42,6 @@
 #include "chSpriteAtlasEditorUI.h"
 #include "chSpriteComponent.h"
 #include "chSpriteMaterialAsset.h"
-#include "chSkeleton.h"
 #include "chSkeletonAsset.h"
 #include "chScriptAsset.h"
 #include "chScriptComponent.h"

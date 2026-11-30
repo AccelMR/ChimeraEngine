@@ -6,22 +6,18 @@
  * @brief Tests of script assets, ScriptComponent, hot reload and properties.
  */
 /************************************************************************/
-#include "chAssetMeta.h"
 #include "chComponentRegister.h"
 #include "chFileStream.h"
 #include "chGameObjectSerializer.h"
-#include "chGraphicsTypes.h"
 #include "chPrefabAsset.h"
 #include "chScene.h"
 #include "chScriptAsset.h"
-#include "chScriptBinder.h"
 #include "chScriptComponent.h"
 #include "chScriptManager.h"
 #include "chScriptMathTypes.h"
 #include "chScriptObjectTypes.h"
 #include "chStringUtils.h"
 #include "chUUID.h"
-#include "chVector3.h"
 
 #include "catch.hpp"
 #include "chScriptTestHelpers.h"

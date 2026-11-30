@@ -28,8 +28,6 @@
 #include "chScene.h"
 #include "chScriptManager.h"
 
-#include "lua.h"
-
 using namespace chEngineSDK;
 
 CH_LOG_DECLARE_STATIC(FloatingNumbersTestLog, All);

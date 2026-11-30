@@ -8,7 +8,6 @@
 /************************************************************************/
 #include "chComponentEditor.h"
 #include "chComponentRegister.h"
-#include "chGraphicsTypes.h"
 #include "chKeyCurve.h"
 #include "chLinearColor.h"
 #include "chScene.h"

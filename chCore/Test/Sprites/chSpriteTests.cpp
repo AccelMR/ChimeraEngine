@@ -16,7 +16,6 @@
 #include "chEnginePaths.h"
 #include "chFileStream.h"
 #include "chFloat16.h"
-#include "chGraphicsTypes.h"
 #include "chLinearColor.h"
 #include "chLogger.h"
 #include "chMath.h"

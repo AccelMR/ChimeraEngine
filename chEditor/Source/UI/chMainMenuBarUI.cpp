@@ -23,7 +23,6 @@
 #include "chImportDialog.h"
 #include "chLinearColor.h"
 #include "chLogger.h"
-#include "chModelAsset.h"
 #include "chPackageDialog.h"
 #include "chPrefabAsset.h"
 #include "chProfilerUI.h"

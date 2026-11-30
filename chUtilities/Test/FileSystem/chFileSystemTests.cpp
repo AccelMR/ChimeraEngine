@@ -10,13 +10,13 @@
 #include <chrono>
 #include <cstring>
 #include <filesystem>
+#include <thread>
 
 #include "chAlgorithm.h"
 #include "chDirectoryWatcher.h"
 #include "chFileStream.h"
 #include "chFileSystem.h"
 #include "chPath.h"
-#include "chSTDThreading.h"
 
 #include "catch.hpp"
 

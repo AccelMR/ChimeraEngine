@@ -22,7 +22,6 @@
 #include "chLightItem.h"
 #include "chMath.h"
 #include "chMatrixHelpers.h"
-#include "chMesh.h"
 #include "chProfiler.h"
 #include "chRenderItem.h"
 #include "chRenderSettings.h"

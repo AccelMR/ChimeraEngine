@@ -9,23 +9,17 @@
 #include <cstring>
 #include <limits>
 
-#include "chAssetMeta.h"
 #include "chBox.h"
-#include "chCapsule.h"
 #include "chFloat16.h"
 #include "chGraphicsTypes.h"
-#include "chMaterial.h"
 #include "chMath.h"
 #include "chMesh.h"
 #include "chMeshGenerator.h"
 #include "chMeshSplit.h"
 #include "chModel.h"
 #include "chModelAsset.h"
-#include "chSphere.h"
 #include "chSphereBoxBounds.h"
-#include "chStringUtils.h"
 #include "chTextureMips.h"
-#include "chUUID.h"
 #include "chVector2.h"
 #include "chVector3.h"
 #include "chVector4.h"

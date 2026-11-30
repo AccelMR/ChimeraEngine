@@ -8,7 +8,6 @@
 /************************************************************************/
 #include "chAlgorithm.h"
 #include "chFlags.h"
-#include "chDynamicLibManager.h"
 #include "chEventSystem.h"
 #include "chHash.h"
 #include "chLinearAllocator.h"

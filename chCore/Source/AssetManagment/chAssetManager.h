@@ -20,7 +20,6 @@
 #include "chFileSystem.h"
 #include "chIAsset.h"
 #include "chLogger.h"
-#include "chModelAsset.h"
 #include "chModule.h"
 #include "chStringUtils.h"
 

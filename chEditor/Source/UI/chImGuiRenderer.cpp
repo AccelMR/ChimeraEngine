@@ -15,7 +15,6 @@
 #include "chIGraphicsAPI.h"
 #include "chIPipeline.h"
 #include "chISampler.h"
-#include "chIShader.h"
 #include "chISwapChain.h"
 #include "chITexture.h"
 #include "chLogger.h"

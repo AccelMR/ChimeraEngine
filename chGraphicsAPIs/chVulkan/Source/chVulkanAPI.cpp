@@ -21,7 +21,6 @@
 #include "chVulkanShader.h"
 #include "chVulkanSwapChain.h"
 #include "chVulkanTexture.h"
-#include "chVulkanTextureView.h"
 
 namespace chVulkanAPIHelpers {
 constexpr chEngineSDK::Array<const chEngineSDK::ANSICHAR*, 1> VALIDATION_LAYERS = {

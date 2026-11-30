@@ -18,6 +18,7 @@
 
 #include "chAlgorithm.h"
 #include "chConsoleVariable.h"
+#include "chLogger.h"
 #include "chStringUtils.h"
 
 CH_LOG_DEFINE_CATEGORY_SHARED(ConsoleLog, All);

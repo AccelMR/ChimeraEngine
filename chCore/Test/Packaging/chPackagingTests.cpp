@@ -13,12 +13,9 @@
 #include "chDynamicLibrary.h"
 #include "chFileStream.h"
 #include "chFileSystem.h"
-#include "chGraphicsTypes.h"
-#include "chModel.h"
 #include "chPrefabAsset.h"
 #include "chProjectDescriptor.h"
 #include "chProjectPackager.h"
-#include "chScene.h"
 #include "chSceneAsset.h"
 #include "chStringUtils.h"
 #include "chUUID.h"
@@ -168,6 +165,18 @@ TEST_CASE("chCore - Project packager", "[Packaging]")
                    .projectDirectory = project,
                    .assetFiles = {mainScene},
                    .startupScene = "/Game/Maps/Main"};
+
+  SECTION("Symbols go next to the package, never into it")
+  {
+    PackageDesc withSymbols = desc;
+    withSymbols.symbolsDirectory = root.join(Path("Out/MyGame_Symbols"));
+    const PackageResult result = ProjectPackager::package(withSymbols);
+    REQUIRE(result.bSucceeded);
+    REQUIRE(result.binaryFileCount == 3);
+    REQUIRE(result.symbolFileCount == 1);
+    REQUIRE(FileSystem::isFile(withSymbols.symbolsDirectory.join(Path("chGame.pdb"))));
+    REQUIRE_FALSE(FileSystem::exists(output.join(Path("chGame.pdb"))));
+  }
 
   SECTION("The package holds what a game reads and nothing else")
   {

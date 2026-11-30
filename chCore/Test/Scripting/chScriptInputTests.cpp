@@ -10,8 +10,6 @@
 #include "chInputManager.h"
 #include "chScriptManager.h"
 #include "chScriptMathTypes.h"
-#include "chScriptObjectTypes.h"
-#include "chVector2.h"
 
 #include "catch.hpp"
 #include "chScriptTestHelpers.h"

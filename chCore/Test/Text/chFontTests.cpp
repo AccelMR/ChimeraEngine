@@ -6,13 +6,9 @@
  * @brief Tests of fonts, font assets and the glyph table.
  */
 /************************************************************************/
-#include "chAssetMeta.h"
 #include "chFileStream.h"
-#include "chFileSystem.h"
-#include "chFloat16.h"
 #include "chFont.h"
 #include "chFontAsset.h"
-#include "chGraphicsTypes.h"
 #include "chMath.h"
 #include "chSpriteItem.h"
 #include "chStringUtils.h"

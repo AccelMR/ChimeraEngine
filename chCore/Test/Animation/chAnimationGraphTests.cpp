@@ -9,7 +9,6 @@
 #include <cstring>
 
 #include "chAnimationClip.h"
-#include "chAnimationClipAsset.h"
 #include "chAnimationGraph.h"
 #include "chAnimationGraphAsset.h"
 #include "chAnimationGraphInstance.h"
@@ -18,11 +17,7 @@
 #include "chBlendSpace.h"
 #include "chConfigFile.h"
 #include "chFileStream.h"
-#include "chGraphicsTypes.h"
-#include "chModel.h"
-#include "chModelAsset.h"
 #include "chModelComponent.h"
-#include "chQuaternion.h"
 #include "chScene.h"
 #include "chStringUtils.h"
 #include "chUUID.h"

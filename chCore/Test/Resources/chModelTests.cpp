@@ -11,7 +11,6 @@
 #include "chAngle.h"
 #include "chCamera.h"
 #include "chFileStream.h"
-#include "chGraphicsTypes.h"
 #include "chLinearColor.h"
 #include "chMaterial.h"
 #include "chMaterialAsset.h"

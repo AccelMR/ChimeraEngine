@@ -13,7 +13,6 @@
 #include "chFileStream.h"
 #include "chScene.h"
 #include "chScriptAsset.h"
-#include "chScriptBinder.h"
 #include "chScriptComponent.h"
 #include "chScriptManager.h"
 #include "chScriptMathTypes.h"

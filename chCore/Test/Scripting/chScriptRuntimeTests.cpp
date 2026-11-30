@@ -10,21 +10,14 @@
 #include <cstring>
 
 #include "chAngle.h"
-#include "chAssetMeta.h"
-#include "chGraphicsTypes.h"
+#include "chLogger.h"
 #include "chMath.h"
-#include "chQuaternion.h"
-#include "chRotator.h"
-#include "chScene.h"
 #include "chScriptAllocator.h"
 #include "chScriptApi.h"
-#include "chScriptAsset.h"
 #include "chScriptBinder.h"
 #include "chScriptManager.h"
 #include "chScriptMathTypes.h"
-#include "chScriptObjectTypes.h"
 #include "chStringUtils.h"
-#include "chUUID.h"
 #include "chVector2.h"
 #include "chVector3.h"
 

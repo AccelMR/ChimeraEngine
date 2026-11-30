@@ -10,7 +10,6 @@
 #include "chICommandList.h"
 #include "chRenderGraph.h"
 #include "chRenderSettings.h"
-#include "chScene.h"
 #include "chTransientTexturePool.h"
 
 #include "catch.hpp"

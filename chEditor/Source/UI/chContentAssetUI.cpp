@@ -51,13 +51,6 @@
 
 #include "../../Content/Fonts/IconsFontAwsome5.h"
 
-#if USING(CH_DISPLAY_SDL3)
-
-#include "imgui_impl_sdl3.h"
-#include <SDL3/SDL.h>
-
-#endif // USING(CH_DISPLAY_SDL3)
-
 namespace chEngineSDK {
 using namespace chEngineSDK::chUIHelpers;
 

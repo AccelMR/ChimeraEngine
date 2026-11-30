@@ -11,7 +11,6 @@
 #include "chEditorScene.h"
 #include "chGameObject.h"
 #include "chPropertyWidgetsUI.h"
-#include "chScriptAsset.h"
 #include "chScriptComponent.h"
 
 #include "imgui.h"

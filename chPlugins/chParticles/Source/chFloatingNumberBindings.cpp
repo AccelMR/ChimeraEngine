@@ -14,7 +14,6 @@
 #include "chFloatingNumberSystemComponent.h"
 #include "chFontAsset.h"
 #include "chGameObject.h"
-#include "chMath.h"
 #include "chScriptApi.h"
 #include "chScriptBinder.h"
 #include "chScriptManager.h"

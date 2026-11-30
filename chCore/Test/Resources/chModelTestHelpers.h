@@ -11,7 +11,6 @@
 #include "chAngle.h"
 #include "chAnimationClip.h"
 #include "chAnimationClipAsset.h"
-#include "chAssetFile.h"
 #include "chFileStream.h"
 #include "chMaterialAsset.h"
 #include "chMatrix4.h"

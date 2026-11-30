@@ -14,8 +14,6 @@
 #include "chEngineConfig.h"
 #include "chICommandList.h"
 #include "chIGraphicsAPI.h"
-#include "chIPipeline.h"
-#include "chIShader.h"
 #include "chITextureView.h"
 #include "chStringUtils.h"
 

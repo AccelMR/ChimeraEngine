@@ -13,7 +13,6 @@
 #include "chMath.h"
 #include "chMatrix4.h"
 #include "chMatrixHelpers.h"
-#include "chPlane.h"
 #include "chQuaternion.h"
 #include "chRotator.h"
 #include "chVector3.h"

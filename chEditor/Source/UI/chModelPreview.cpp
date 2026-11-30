@@ -14,7 +14,6 @@
 #include "chGameObject.h"
 #include "chIGraphicsAPI.h"
 #include "chITexture.h"
-#include "chITextureView.h"
 #include "chImGuiRenderer.h"
 #include "chLightComponent.h"
 #include "chMath.h"

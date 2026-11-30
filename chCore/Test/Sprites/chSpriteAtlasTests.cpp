@@ -8,10 +8,7 @@
 /************************************************************************/
 #include <cstring>
 
-#include "chAnimatorComponent.h"
-#include "chAssetMeta.h"
 #include "chFileStream.h"
-#include "chGraphicsTypes.h"
 #include "chScene.h"
 #include "chSpriteAnimatorComponent.h"
 #include "chSpriteAtlas.h"

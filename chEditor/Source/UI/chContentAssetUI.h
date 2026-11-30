@@ -11,7 +11,6 @@
 #include "chPrerequisitesCore.h"
 #include "chEventSystem.h"
 #include "chPath.h"
-#include "chUUID.h"
 
 namespace chEngineSDK {
 class MaterialInterfaceAsset;
