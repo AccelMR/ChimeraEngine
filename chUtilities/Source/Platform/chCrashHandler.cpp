@@ -90,6 +90,8 @@ static_assert(sizeof(kTestKindNames) / sizeof(kTestKindNames[0]) ==
 
 // volatile, so the compiler cannot prove what the test crashes do and drop them.
 volatile int32* volatile g_nullPointer = nullptr;
+// A known dividend lets the compiler turn 1 / x into a compare that never traps.
+volatile int32 g_one = 1;
 volatile int32 g_zero = 0;
 volatile bool g_keepRecursing = true;
 
@@ -541,7 +543,7 @@ CrashHandler::crashForTest(CrashTestKind kind)
     break;
   }
   case CrashTestKind::DivideByZero: {
-    const volatile int32 result = 1 / g_zero;
+    const volatile int32 result = g_one / g_zero;
     CH_PARAMETER_UNUSED(result);
     break;
   }
