@@ -175,6 +175,38 @@ class CH_UTILITY_EXPORT CrashHandler
   static constexpr uint32 MAX_THREADS = 128;
 };
 
+/**
+ * Exists so debug tools can remember where something was made (a resource that leaks, a
+ * double free) and print it later with the same symbols a crash report uses. Capturing is
+ * cheap; writing loads symbols, so it is for reports, not for every frame.
+ */
+class CH_UTILITY_EXPORT CallStack
+{
+ public:
+  /**
+   * Fills outAddresses with the return addresses of the calling thread, skipping the
+   * caller's own frame plus skipFrames more. Returns how many were written.
+   */
+  static uint32
+  capture(Span<uint64> outAddresses, uint32 skipFrames = 0) noexcept;
+
+  /**
+   * Loads the symbols write needs. Call it once before writing several stacks, then
+   * endWrite. Not thread safe: only one thread may write stacks at a time.
+   */
+  static void
+  beginWrite() noexcept;
+
+  static void
+  endWrite() noexcept;
+
+  /**
+   * One line per address: module, function and file:line when symbols are found.
+   */
+  static void
+  write(CrashReportWriter& report, Span<const uint64> addresses) noexcept;
+};
+
 } // namespace chEngineSDK
 
 /**

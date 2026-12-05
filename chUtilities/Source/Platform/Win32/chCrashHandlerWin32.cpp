@@ -257,10 +257,9 @@ appendFrame(CrashReportWriter& report, HANDLE process, uint32 number, DWORD64 ad
   report.append("\n");
 }
 
-void
-appendCallStack(CrashReportWriter& report, const WindowsState& state) noexcept
+NODISCARD bool
+initializeSymbols(HANDLE process) noexcept
 {
-  const HANDLE process = GetCurrentProcess();
   SymSetOptions(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS | SYMOPT_LOAD_LINES |
                 SYMOPT_FAIL_CRITICAL_ERRORS);
   // The executable's folder first, where a package keeps its symbols; dbghelp also tries
@@ -274,7 +273,14 @@ appendCallStack(CrashReportWriter& report, const WindowsState& state) noexcept
       break;
     }
   }
-  const bool bSymbols = SymInitializeW(process, searchPath, TRUE) != FALSE;
+  return SymInitializeW(process, searchPath, TRUE) != FALSE;
+}
+
+void
+appendCallStack(CrashReportWriter& report, const WindowsState& state) noexcept
+{
+  const HANDLE process = GetCurrentProcess();
+  const bool bSymbols = initializeSymbols(process);
 
   CONTEXT context = *state.exception->ContextRecord;
   STACKFRAME64 frame{};
@@ -635,7 +641,58 @@ onAbortSignal(int32 signal)
   CH_PARAMETER_UNUSED(signal);
   CrashDetail::platformReportFatal("abort() was called");
 }
+
+bool g_bCallStackSymbols = false;
 } // namespace
+
+/*
+ */
+uint32
+CallStack::capture(Span<uint64> outAddresses, uint32 skipFrames) noexcept
+{
+  void* frames[kMaxFrames];
+  const DWORD wanted =
+      static_cast<DWORD>(Math::min(outAddresses.size(), static_cast<SIZE_T>(kMaxFrames)));
+  // One more frame to skip: this function.
+  const WORD count = RtlCaptureStackBackTrace(skipFrames + 1, wanted, frames, nullptr);
+  for (WORD i = 0; i < count; ++i) {
+    outAddresses[i] = reinterpret_cast<uint64>(frames[i]);
+  }
+  return count;
+}
+
+/*
+ */
+void
+CallStack::beginWrite() noexcept
+{
+  if (!g_bCallStackSymbols) {
+    g_bCallStackSymbols = initializeSymbols(GetCurrentProcess());
+  }
+}
+
+/*
+ */
+void
+CallStack::endWrite() noexcept
+{
+  if (g_bCallStackSymbols) {
+    SymCleanup(GetCurrentProcess());
+    g_bCallStackSymbols = false;
+  }
+}
+
+/*
+ */
+void
+CallStack::write(CrashReportWriter& report, Span<const uint64> addresses) noexcept
+{
+  const HANDLE process = GetCurrentProcess();
+  for (SIZE_T i = 0; i < addresses.size(); ++i) {
+    // Return addresses: one byte back is still inside the line that called.
+    appendFrame(report, process, static_cast<uint32>(i), addresses[i] - 1);
+  }
+}
 
 namespace CrashDetail {
 

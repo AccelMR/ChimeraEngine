@@ -134,10 +134,13 @@ VulkanBindlessHeap::destroy()
     return;
   }
 
-  CH_ASSERT(m_resourceIndexes.freeIndexes.size() == m_resourceIndexes.nextIndex &&
-            "Bindless resource indexes were not freed");
-  CH_ASSERT(m_samplerIndexes.freeIndexes.size() == m_samplerIndexes.nextIndex &&
-            "Bindless sampler indexes were not freed");
+#if USING(CH_DEBUG_MODE)
+  // Log first, so the assert below comes with the names of what leaked.
+  const bool bResourcesLive = logLiveIndexes(m_resourceIndexes, "resource");
+  const bool bSamplersLive = logLiveIndexes(m_samplerIndexes, "sampler");
+  CH_ASSERT(!bResourcesLive && "Bindless resource indexes were not freed; see the log");
+  CH_ASSERT(!bSamplersLive && "Bindless sampler indexes were not freed; see the log");
+#endif
 
   vkDestroyPipelineLayout(m_device, m_pipelineLayout, nullptr);
   vkDestroyDescriptorPool(m_device, m_descriptorPool, nullptr);
@@ -170,8 +173,7 @@ VulkanBindlessHeap::allocateSamplerIndex()
 void
 VulkanBindlessHeap::freeResourceIndex(uint32 index)
 {
-  LockGuard<Mutex> lock(m_mutex);
-  m_resourceIndexes.freeIndexes.push_back(index);
+  releaseIndex(m_resourceIndexes, index, "resource");
 }
 
 /*
@@ -179,8 +181,7 @@ VulkanBindlessHeap::freeResourceIndex(uint32 index)
 void
 VulkanBindlessHeap::freeSamplerIndex(uint32 index)
 {
-  LockGuard<Mutex> lock(m_mutex);
-  m_samplerIndexes.freeIndexes.push_back(index);
+  releaseIndex(m_samplerIndexes, index, "sampler");
 }
 
 /*
@@ -189,19 +190,123 @@ uint32
 VulkanBindlessHeap::allocate(IndexPool& pool, const ANSICHAR* poolName)
 {
   LockGuard<Mutex> lock(m_mutex);
+  uint32 index = 0;
   if (!pool.freeIndexes.empty()) {
-    const uint32 index = pool.freeIndexes.back();
+    index = pool.freeIndexes.back();
     pool.freeIndexes.pop_back();
-    return index;
+  }
+  else {
+    if (pool.nextIndex == pool.capacity) {
+      CH_EXCEPT(VulkanErrorException,
+                StringUtils::format("The bindless {0} heap is full ({1} indexes)", poolName,
+                                    pool.capacity));
+    }
+    index = pool.nextIndex++;
   }
 
-  if (pool.nextIndex == pool.capacity) {
-    CH_EXCEPT(VulkanErrorException,
-              StringUtils::format("The bindless {0} heap is full ({1} indexes)", poolName,
-                                  pool.capacity));
+#if USING(CH_DEBUG_MODE)
+  if (pool.records.size() < pool.nextIndex) {
+    pool.records.resize(pool.nextIndex);
   }
-  return pool.nextIndex++;
+  IndexRecord& record = pool.records[index];
+  record = IndexRecord{};
+  record.bLive = true;
+  // Skips this function and allocateResourceIndex/allocateSamplerIndex, so the stack starts
+  // at the object that asked.
+  record.frameCount = CallStack::capture(record.frames, 2);
+#endif
+  return index;
 }
+
+/*
+ */
+void
+VulkanBindlessHeap::releaseIndex(IndexPool& pool, uint32 index, const ANSICHAR* poolName)
+{
+  LockGuard<Mutex> lock(m_mutex);
+#if USING(CH_DEBUG_MODE)
+  const bool bLive = index < pool.records.size() && pool.records[index].bLive;
+  if (!bLive) {
+    CH_LOG_ERROR(Vulkan, "Bindless {0} index {1} freed twice or never allocated", poolName,
+                 index);
+    CH_ASSERT(false && "Bindless index freed twice; see the log");
+    return;
+  }
+  pool.records[index].bLive = false;
+#else
+  CH_PARAMETER_UNUSED(poolName);
+#endif
+  pool.freeIndexes.push_back(index);
+}
+
+#if USING(CH_DEBUG_MODE)
+/*
+ */
+void
+VulkanBindlessHeap::recordWrite(const IndexPool& pool,
+                                uint32 index,
+                                const ANSICHAR* kind,
+                                VkDeviceSize size) const
+{
+  LockGuard<Mutex> lock(m_mutex);
+  if (index < pool.records.size()) {
+    pool.records[index].kind = kind;
+    pool.records[index].bufferSize = size;
+  }
+}
+
+/*
+ */
+bool
+VulkanBindlessHeap::logLiveIndexes(const IndexPool& pool, const ANSICHAR* poolName) const
+{
+  uint32 liveCount = 0;
+  for (const IndexRecord& record : pool.records) {
+    liveCount += record.bLive ? 1 : 0;
+  }
+  if (liveCount == 0) {
+    return false;
+  }
+
+  CH_LOG_ERROR(Vulkan,
+               "{0} bindless {1} indexes are still in use at shut down: something keeps a "
+               "GPU object alive past the graphics API. Where each one was made:",
+               liveCount, poolName);
+
+  // Each stack needs symbols, which are slow to load, so only the first ones are written.
+  constexpr uint32 kMaxLogged = 32;
+  CallStack::beginWrite();
+  uint32 logged = 0;
+  for (SIZE_T i = 0; i < pool.records.size() && logged < kMaxLogged; ++i) {
+    const IndexRecord& record = pool.records[i];
+    if (!record.bLive) {
+      continue;
+    }
+    ++logged;
+
+    ANSICHAR buffer[8192];
+    CrashReportWriter writer(buffer, sizeof(buffer));
+    writer.append("Index ");
+    writer.appendNumber(static_cast<int64>(i));
+    writer.append(" (");
+    writer.append(record.kind);
+    if (record.bufferSize != 0) {
+      writer.append(", ");
+      writer.appendNumber(static_cast<int64>(record.bufferSize));
+      writer.append(" bytes");
+    }
+    writer.append("):\n");
+    CallStack::write(writer, Span<const uint64>(record.frames.data(), record.frameCount));
+    CH_LOG_ERROR(Vulkan, "{0}", writer.getText());
+  }
+  CallStack::endWrite();
+
+  if (liveCount > logged) {
+    CH_LOG_ERROR(Vulkan, "... and {0} more", liveCount - logged);
+  }
+  return true;
+}
+#endif
 
 /*
  */
@@ -227,6 +332,13 @@ VulkanBindlessHeap::writeImage(uint32 index,
                                VkImageView view,
                                VkImageLayout layout) const
 {
+#if USING(CH_DEBUG_MODE)
+  recordWrite(m_resourceIndexes,
+              index,
+              type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE ? "storage image view"
+                                                       : "sampled image view",
+              0);
+#endif
   const VkDescriptorImageInfo imageInfo{.sampler = VK_NULL_HANDLE,
                                         .imageView = view,
                                         .imageLayout = layout};
@@ -267,6 +379,12 @@ VulkanBindlessHeap::writeBuffer(uint32 index,
                                 VkBuffer buffer,
                                 VkDeviceSize size) const
 {
+#if USING(CH_DEBUG_MODE)
+  recordWrite(m_resourceIndexes,
+              index,
+              type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER ? "uniform buffer" : "storage buffer",
+              size);
+#endif
   const VkDescriptorBufferInfo bufferInfo{.buffer = buffer, .offset = 0, .range = size};
   const VkWriteDescriptorSet write{.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
                                    .pNext = nullptr,
@@ -286,6 +404,9 @@ VulkanBindlessHeap::writeBuffer(uint32 index,
 void
 VulkanBindlessHeap::writeSampler(uint32 index, VkSampler sampler) const
 {
+#if USING(CH_DEBUG_MODE)
+  recordWrite(m_samplerIndexes, index, "sampler", 0);
+#endif
   const VkDescriptorImageInfo imageInfo{.sampler = sampler,
                                         .imageView = VK_NULL_HANDLE,
                                         .imageLayout = VK_IMAGE_LAYOUT_UNDEFINED};

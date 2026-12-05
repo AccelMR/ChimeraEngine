@@ -14,6 +14,7 @@
 
 #include "chCrashHandlerPrivate.h"
 #include "chLogger.h"
+#include "chMath.h"
 #include "chSTDThreading.h"
 
 #include <cerrno>
@@ -301,6 +302,37 @@ appendCommandLine(CrashReportWriter& report) noexcept
 }
 
 void
+appendFrame(CrashReportWriter& report,
+            uint32 number,
+            SIZE_T address,
+            bool bReturnAddress) noexcept
+{
+  report.append("  #");
+  report.appendNumber(number);
+  report.append(" ");
+  report.appendHex(address, 16);
+
+  Dl_info info{};
+  const SIZE_T lookup = bReturnAddress ? address - 1 : address;
+  if (dladdr(reinterpret_cast<void*>(lookup), &info) != 0 && info.dli_fname) {
+    const ANSICHAR* module = std::strrchr(info.dli_fname, '/');
+    report.append(" ");
+    report.append(module ? module + 1 : info.dli_fname);
+    if (info.dli_sname) {
+      report.append("!");
+      report.append(info.dli_sname);
+      report.append(" + ");
+      report.appendHex(address - reinterpret_cast<SIZE_T>(info.dli_saddr));
+    }
+    else {
+      report.append(" + ");
+      report.appendHex(address - reinterpret_cast<SIZE_T>(info.dli_fbase));
+    }
+  }
+  report.append("\n");
+}
+
+void
 appendCallStack(CrashReportWriter& report, const void* context) noexcept
 {
   void* frames[kMaxFrames];
@@ -321,32 +353,12 @@ appendCallStack(CrashReportWriter& report, const void* context) noexcept
 
   report.append("\nCall stack:\n");
   for (int32 i = first; i < count; ++i) {
-    const SIZE_T address = reinterpret_cast<SIZE_T>(frames[i]);
-    report.append("  #");
-    report.appendNumber(i - first);
-    report.append(" ");
-    report.appendHex(address, 16);
-
-    Dl_info info{};
     // Past the first frame the address is where the call returns to, so one byte back is
     // still inside the function that called.
-    const SIZE_T lookup = i == first ? address : address - 1;
-    if (dladdr(reinterpret_cast<void*>(lookup), &info) != 0 && info.dli_fname) {
-      const ANSICHAR* module = std::strrchr(info.dli_fname, '/');
-      report.append(" ");
-      report.append(module ? module + 1 : info.dli_fname);
-      if (info.dli_sname) {
-        report.append("!");
-        report.append(info.dli_sname);
-        report.append(" + ");
-        report.appendHex(address - reinterpret_cast<SIZE_T>(info.dli_saddr));
-      }
-      else {
-        report.append(" + ");
-        report.appendHex(address - reinterpret_cast<SIZE_T>(info.dli_fbase));
-      }
-    }
-    report.append("\n");
+    appendFrame(report,
+                static_cast<uint32>(i - first),
+                reinterpret_cast<SIZE_T>(frames[i]),
+                i != first);
   }
 }
 
@@ -550,6 +562,46 @@ onTerminate()
   CrashDetail::platformReportFatal(state.message);
 }
 } // namespace
+
+/*
+ */
+uint32
+CallStack::capture(Span<uint64> outAddresses, uint32 skipFrames) noexcept
+{
+  void* frames[kMaxFrames];
+  const int32 count = backtrace(frames, kMaxFrames);
+  // One more frame to skip: this function.
+  const int32 first = Math::min(static_cast<int32>(skipFrames) + 1, count);
+  const int32 written =
+      Math::min(count - first, static_cast<int32>(Math::min(outAddresses.size(),
+                                                            static_cast<SIZE_T>(kMaxFrames))));
+  for (int32 i = 0; i < written; ++i) {
+    outAddresses[i] = reinterpret_cast<uint64>(frames[first + i]);
+  }
+  return static_cast<uint32>(written);
+}
+
+/*
+ */
+void
+CallStack::beginWrite() noexcept
+{}
+
+/*
+ */
+void
+CallStack::endWrite() noexcept
+{}
+
+/*
+ */
+void
+CallStack::write(CrashReportWriter& report, Span<const uint64> addresses) noexcept
+{
+  for (SIZE_T i = 0; i < addresses.size(); ++i) {
+    appendFrame(report, static_cast<uint32>(i), static_cast<SIZE_T>(addresses[i]), true);
+  }
+}
 
 namespace CrashDetail {
 

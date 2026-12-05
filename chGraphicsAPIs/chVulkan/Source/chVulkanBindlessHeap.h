@@ -87,6 +87,20 @@ class VulkanBindlessHeap
   }
 
  private:
+#if USING(CH_DEBUG_MODE)
+  /**
+   * Where a live index came from, so a leak or a double free names its owner.
+   */
+  struct IndexRecord
+  {
+    Array<uint64, 32> frames;
+    VkDeviceSize bufferSize = 0;
+    const ANSICHAR* kind = "not written";
+    uint32 frameCount = 0;
+    bool bLive = false;
+  };
+#endif
+
   /**
    * Index allocator: reuses freed indexes before growing.
    */
@@ -95,10 +109,31 @@ class VulkanBindlessHeap
     Vector<uint32> freeIndexes;
     uint32 nextIndex = 0;
     uint32 capacity = 0;
+#if USING(CH_DEBUG_MODE)
+    // Debug data that the const write functions fill.
+    mutable Vector<IndexRecord> records;
+#endif
   };
 
   NODISCARD uint32
   allocate(IndexPool& pool, const ANSICHAR* poolName);
+
+  void
+  releaseIndex(IndexPool& pool, uint32 index, const ANSICHAR* poolName);
+
+#if USING(CH_DEBUG_MODE)
+  void
+  recordWrite(const IndexPool& pool,
+              uint32 index,
+              const ANSICHAR* kind,
+              VkDeviceSize size) const;
+
+  /**
+   * Logs every index still live with the call stack that asked for it. False when none is.
+   */
+  bool
+  logLiveIndexes(const IndexPool& pool, const ANSICHAR* poolName) const;
+#endif
 
   void
   writeImage(uint32 index, VkDescriptorType type, VkImageView view, VkImageLayout layout) const;
@@ -114,7 +149,7 @@ class VulkanBindlessHeap
 
   IndexPool m_resourceIndexes;
   IndexPool m_samplerIndexes;
-  Mutex m_mutex;
+  mutable Mutex m_mutex;
 };
 
 } // namespace chEngineSDK
