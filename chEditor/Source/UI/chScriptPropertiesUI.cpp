@@ -100,27 +100,28 @@ ScriptPropertiesUI::render(ScriptComponent& component)
       value = bOverridden ? *saved : property.defaultValue;
     }
 
-    // Kept the same width whether or not the button shows, so rows do not jump.
+    // The reset button sits at the right end, and its room is kept whether or not it shows,
+    // so the widgets of every row end at the same place.
     const float resetWidth = ImGui::GetFrameHeight();
-    bool bReset = false;
-    if (bOverridden) {
-      bReset = ImGui::Button(ICON_FA_UNDO, ImVec2(resetWidth, 0.0f));
-      ImGui::SetItemTooltip("Back to the script's default");
-    }
-    else {
-      ImGui::Dummy(ImVec2(resetWidth, ImGui::GetFrameHeight()));
-    }
-    ImGui::SameLine();
-
-    const PropertyWidgetDesc desc{.label = property.name.c_str(),
-                                  .minimum = property.minimum,
-                                  .maximum = property.maximum};
+    const float spacing = ImGui::GetStyle().ItemInnerSpacing.x;
+    const float rowRight = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+    const PropertyWidgetDesc desc{
+        .label = property.name.c_str(),
+        .minimum = property.minimum,
+        .maximum = property.maximum,
+        .tooltip = property.tooltip.empty() ? nullptr : property.tooltip.c_str(),
+        .trailingWidth = resetWidth + spacing};
     if (PropertyWidgetsUI::render(desc, value, owner)) {
       EditorScene::recordChange(owner, "Edit Script Value");
       component.setOverride(property.name, value);
     }
-    if (!property.tooltip.empty()) {
-      ImGui::SetItemTooltip("%s", property.tooltip.c_str());
+    bool bReset = false;
+    if (bOverridden) {
+      ImGui::SameLine(0.0f, 0.0f);
+      ImGui::SetCursorScreenPos(
+          ImVec2(rowRight - resetWidth, ImGui::GetItemRectMin().y));
+      bReset = ImGui::Button(ICON_FA_UNDO, ImVec2(resetWidth, 0.0f));
+      ImGui::SetItemTooltip("Back to the script's default");
     }
     if (bReset) {
       EditorScene::recordChange(owner, "Reset Script Value");

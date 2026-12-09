@@ -13,6 +13,7 @@
 
 #include "chAlgorithm.h"
 #include "chBox.h"
+#include "chMath.h"
 #include "chScene.h"
 #include "chScriptManager.h"
 #include "chScriptObjectTypes.h"
@@ -193,6 +194,55 @@ GameObject::removeComponent(Component& component)
     return owned.get() == &component;
   });
 }
+
+#if USING(CH_EDITOR)
+/*
+ */
+Component&
+GameObject::replaceComponent(Component& component, UniquePtr<Component>&& replacement)
+{
+  CH_ASSERT(component.getOwner() == this);
+  CH_ASSERT(replacement && !replacement->getOwner());
+  if (component.isRegistered()) {
+    component.setRegistered(false);
+  }
+  replacement->m_owner = this;
+  replacement->m_typeId = component.getTypeId();
+  replacement->m_enabled = component.isEnabled();
+  Component& attached = *replacement;
+  for (UniquePtr<Component>& owned : m_components) {
+    if (owned.get() == &component) {
+      owned = std::move(replacement);
+      break;
+    }
+  }
+  if (m_scene && attached.isEnabled()) {
+    attached.setRegistered(true);
+  }
+  return attached;
+}
+
+/*
+ */
+void
+GameObject::moveComponent(const Component& component, SIZE_T index)
+{
+  SIZE_T from = m_components.size();
+  for (SIZE_T i = 0; i < m_components.size(); ++i) {
+    if (m_components[i].get() == &component) {
+      from = i;
+      break;
+    }
+  }
+  if (from == m_components.size()) {
+    return;
+  }
+  index = Math::min(index, m_components.size() - 1);
+  UniquePtr<Component> moved = std::move(m_components[from]);
+  m_components.erase(m_components.begin() + static_cast<int64>(from));
+  m_components.insert(m_components.begin() + static_cast<int64>(index), std::move(moved));
+}
+#endif // USING(CH_EDITOR)
 
 /*
  */

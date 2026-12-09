@@ -27,6 +27,10 @@ struct PropertyWidgetDesc {
   ComponentPropertyWidget widget = ComponentPropertyWidget::Value;
   // The names of Enum and Flags.
   Span<const String> names{};
+  // Shown over the label.
+  const ANSICHAR* tooltip = nullptr;
+  // Room left at the right end of the row for buttons the caller draws after it.
+  float trailingWidth = 0.0f;
 };
 
 /**

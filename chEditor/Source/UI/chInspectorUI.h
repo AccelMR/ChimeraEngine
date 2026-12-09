@@ -17,6 +17,8 @@ namespace chEngineSDK {
 class AnimationGraphInstance;
 class AnimatorComponent;
 class CameraComponent;
+class Component;
+class LightComponent;
 class ScriptComponent;
 class ShapeComponent;
 class SpriteAnimatorComponent;
@@ -25,7 +27,8 @@ class SkyLightComponent;
 
 /**
  * Exists so the selected GameObject of the open scene can be seen and edited: its name,
- * transform and components. Assets have their own window, the Asset Inspector.
+ * transform and components, drawn in the order the object holds them, each under the header
+ * every component shares. Assets have their own window, the Asset Inspector.
  */
 class InspectorUI
 {
@@ -36,8 +39,23 @@ class InspectorUI
   renderInspectorUI();
 
  private:
+  /**
+   * Name, Add Component, the id and level, and the component filter.
+   */
   void
-  renderName(GameObject& gameObject);
+  renderObjectHeader(GameObject& gameObject, bool bEditable);
+
+  void
+  renderName(GameObject& gameObject, float width);
+
+  /**
+   * The section of one component, when its name passes the filter.
+   */
+  void
+  renderComponent(Component& component);
+
+  NODISCARD bool
+  passesFilter(const ANSICHAR* name) const;
 
   /**
    * Says which prefab selected comes from, with buttons to edit or unpack it.
@@ -57,14 +75,11 @@ class InspectorUI
   void
   renderSpriteComponent(SpriteComponent& spriteComponent);
 
-  /**
-   * True when Remove was pressed; the caller removes it once the components are drawn.
-   */
-  NODISCARD bool
+  void
   renderSpriteAnimatorComponent(SpriteAnimatorComponent& animator);
 
   void
-  renderLightComponent(GameObject& gameObject);
+  renderLightComponent(LightComponent& light);
 
   void
   renderSkyLightComponent(SkyLightComponent& skyLight);
@@ -72,28 +87,10 @@ class InspectorUI
   void
   renderCameraComponent(CameraComponent& camera);
 
-  /**
-   * A section per script of the object, then the Add Script button.
-   */
   void
-  renderScriptComponents(GameObject& gameObject);
-
-  /**
-   * True when its Remove button was pressed.
-   */
-  NODISCARD bool
   renderScriptComponent(ScriptComponent& scriptComponent);
 
   void
-  renderAddScript(GameObject& gameObject);
-
-  void
-  renderAddAnimator(ModelComponent& modelComponent);
-
-  /**
-   * True when its Remove button was pressed.
-   */
-  NODISCARD bool
   renderAnimatorComponent(AnimatorComponent& animator);
 
   /**
@@ -122,6 +119,11 @@ class InspectorUI
   const GameObject* m_nameOwner = nullptr;
   ANSICHAR m_nameBuffer[256] = "";
   bool m_bEditingName = false;
+
+  // Made when another object shows, so the header formats nothing per frame.
+  const GameObject* m_headerOwner = nullptr;
+  ANSICHAR m_uuidText[40] = "";
+  ANSICHAR m_filter[64] = "";
 };
 
 } // namespace chEngineSDK

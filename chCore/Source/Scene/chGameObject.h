@@ -73,6 +73,22 @@ class CH_CORE_EXPORT GameObject : public Object,
   void
   removeComponent(Component& component);
 
+#if USING(CH_EDITOR)
+  /**
+   * Puts replacement in the place of component, which is unregistered and destroyed (the
+   * reference dangles after). The replacement keeps the component's type id and enabled
+   * state. Returns the replacement.
+   */
+  Component&
+  replaceComponent(Component& component, UniquePtr<Component>&& replacement);
+
+  /**
+   * Moves a component of this object to index in the list (clamped to the last one).
+   */
+  void
+  moveComponent(const Component& component, SIZE_T index);
+#endif // USING(CH_EDITOR)
+
   NODISCARD FORCEINLINE const Vector<UniquePtr<Component>>&
   getComponents() const { return m_components; }
 
