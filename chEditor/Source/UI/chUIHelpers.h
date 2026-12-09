@@ -50,6 +50,15 @@ class UIHelpers {
   NODISCARD static AssetIcon
   getIconFromAssetType(const SPtr<IAsset>& asset);
 
+  NODISCARD static const ANSICHAR*
+  getAssetTypeIcon(AssetType type);
+
+  /**
+   * A short plural name for filters ("Textures", "Animation Graphs").
+   */
+  NODISCARD static const ANSICHAR*
+  getAssetTypeLabel(AssetType type);
+
   static void
   initConfigFlags();
 

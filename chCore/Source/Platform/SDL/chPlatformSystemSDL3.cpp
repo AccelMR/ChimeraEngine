@@ -16,13 +16,46 @@
 #include <SDL3/SDL_messagebox.h>
 #include <SDL3/SDL_misc.h>
 #include <SDL3/SDL_process.h>
+#include <SDL3/SDL_properties.h>
 #include <SDL3/SDL_stdinc.h>
+
+#if USING(CH_PLATFORM_WIN32)
+#include <cstdio>
+#include <io.h>
+#endif // USING(CH_PLATFORM_WIN32)
 
 #include "chLogger.h"
 
 namespace chEngineSDK {
 
 CH_LOG_DECLARE_STATIC(PlatformSystemLog, All);
+
+namespace {
+
+/*
+ * A windowed program started from a shortcut or a debugger has no standard handles, and SDL
+ * refuses to start a process told to pass on a handle that does not exist, so those streams
+ * go to NUL instead.
+ */
+SDL_ProcessIO
+getInheritedIO(FILE* stream)
+{
+#if USING(CH_PLATFORM_WIN32)
+  const int32 descriptor = _fileno(stream);
+  // _get_osfhandle reports a negative descriptor to the invalid parameter handler.
+  if (descriptor < 0) {
+    return SDL_PROCESS_STDIO_NULL;
+  }
+  const auto handle = _get_osfhandle(descriptor);
+  return handle == -1 || handle == -2 || handle == 0 ? SDL_PROCESS_STDIO_NULL
+                                                     : SDL_PROCESS_STDIO_INHERITED;
+#else
+  CH_PARAMETER_UNUSED(stream);
+  return SDL_PROCESS_STDIO_INHERITED;
+#endif // USING(CH_PLATFORM_WIN32)
+}
+
+} // namespace
 
 /*
  */
@@ -40,7 +73,17 @@ PlatformSystem::launchProcess(const Vector<String>& arguments)
   }
   argumentPointers.push_back(nullptr);
 
-  SDL_Process* process = SDL_CreateProcess(argumentPointers.data(), false);
+  const SDL_PropertiesID properties = SDL_CreateProperties();
+  SDL_SetPointerProperty(properties, SDL_PROP_PROCESS_CREATE_ARGS_POINTER,
+                         argumentPointers.data());
+  SDL_SetNumberProperty(properties, SDL_PROP_PROCESS_CREATE_STDIN_NUMBER,
+                        getInheritedIO(stdin));
+  SDL_SetNumberProperty(properties, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER,
+                        getInheritedIO(stdout));
+  SDL_SetNumberProperty(properties, SDL_PROP_PROCESS_CREATE_STDERR_NUMBER,
+                        getInheritedIO(stderr));
+  SDL_Process* process = SDL_CreateProcessWithProperties(properties);
+  SDL_DestroyProperties(properties);
   if (!process) {
     CH_LOG_ERROR(PlatformSystemLog, "Could not start {0}: {1}", arguments[0], SDL_GetError());
     return false;

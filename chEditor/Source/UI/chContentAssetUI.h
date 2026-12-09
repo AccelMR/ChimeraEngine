@@ -18,9 +18,10 @@ class TextureAsset;
 
 /**
  * Editor window that lists the project assets in a grid or a table, with search and
- * type filters. The filtered list is only rebuilt when the assets or the filters
- * change, and only the visible rows are drawn. Models are dragged from here onto the
- * scene, and assets and folders onto folders to move them.
+ * type filters, a folder tree and a clickable path with back and forward history. The
+ * filtered list is only rebuilt when the assets or the filters change, and only the
+ * visible rows are drawn. Models are dragged from here onto the scene, and assets and
+ * folders onto folders to move them.
  */
 class ContentAssetUI
 {
@@ -153,14 +154,54 @@ class ContentAssetUI
   void
   findBrokenPaths();
 
+  /**
+   * One row: Add and Import menus, navigation, the path, search, type filter, view mode and
+   * settings.
+   */
   void
-  renderSearchBar();
+  renderToolbar();
 
   void
-  renderAssetTypeFilters();
+  renderNavigationButtons();
+
+  /**
+   * Back and forward with the mouse side buttons or Alt+Left/Right, Alt+Up for the parent.
+   */
+  void
+  handleNavigationShortcuts();
 
   void
-  renderViewModeControls();
+  goBack();
+
+  void
+  goForward();
+
+  void
+  goUp();
+
+  void
+  renderTypeFilterButton(const ANSICHAR* label);
+
+  /**
+   * The active type filters as buttons that remove them; nothing while every type shows.
+   */
+  void
+  renderFilterChips();
+
+  void
+  renderViewSettings();
+
+  /**
+   * Ctrl+wheel over the tiles changes their size; saved once Ctrl is released.
+   */
+  void
+  handleTileZoom();
+
+  void
+  renderCreateMenuItems();
+
+  void
+  renderImportMenuItems();
 
   void
   renderAssetDisplayArea();
@@ -235,15 +276,32 @@ class ContentAssetUI
   void
   renderFolderTreeNode(uint32 folderIndex);
 
+  /**
+   * The path from /Game to the current folder in at most maxWidth; folders at its start
+   * that do not fit go into a menu.
+   */
   void
-  renderBreadcrumb();
+  renderBreadcrumb(float maxWidth);
+
+  void
+  renderBreadcrumbSegment(uint32 folderIndex);
+
+  /**
+   * The arrow after a folder of the path; it lists that folder's subfolders, marking
+   * shownChild.
+   */
+  void
+  renderBreadcrumbChevron(uint32 folderIndex, uint32 shownChild);
 
   /**
    * Takes effect after the frame's folder and asset lists are drawn, so the lists being
-   * drawn do not change under them.
+   * drawn do not change under them. The folder shown now goes into the back history.
    */
   void
   requestFolder(uint32 folderIndex);
+
+  void
+  pushHistory(Vector<Path>& history);
 
   void
   renderGridFolderItem(uint32 folderIndex, int32 column);
@@ -255,10 +313,10 @@ class ContentAssetUI
   handleFolderContextMenu(uint32 folderIndex);
 
   /**
-   * Makes a folder in the current one and starts renaming it.
+   * Makes a folder in parentIndex, shows the parent and starts renaming the new one.
    */
   void
-  createFolder();
+  createFolder(uint32 parentIndex);
 
   /**
    * Writes a new script from a template into the current folder. Null on failure.
@@ -361,14 +419,12 @@ class ContentAssetUI
   Vector<String> m_moveWarnings;
   bool m_bOpenMoveConfirmation = false;
 
-  bool showAllTypes = true;
-  bool showModels = true;
-  bool showTextures = true;
-  bool showMaterials = true;
-  bool showOther = true;
-  bool gridView = true;
-  float gridSize = 120.0f;
-  ANSICHAR searchBuffer[256] = "";
+  // Folder paths, not indices, because the tree is read again after every change.
+  Vector<Path> m_backHistory;
+  Vector<Path> m_forwardHistory;
+
+  ANSICHAR m_searchBuffer[256] = "";
+  bool m_bTileSizeChanged = false;
 
   HEvent m_onAssetImported;
   HEvent m_onSceneCreated;

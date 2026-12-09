@@ -185,52 +185,137 @@ UIHelpers::newFrame()
 AssetIcon
 UIHelpers::getIconFromAssetType(const SPtr<IAsset>& asset)
 {
+  const auto make = [](AssetType type) { return AssetIcon{type, getAssetTypeIcon(type)}; };
   if (asset->isTypeOf<ModelAsset>()) {
-    return {AssetType::Model, ICON_FA_CUBE};
+    return make(AssetType::Model);
   }
   if (asset->isTypeOf<TextureAsset>()) {
-    return {AssetType::Texture, ICON_FA_IMAGE};
+    return make(AssetType::Texture);
   }
   if (asset->isTypeOf<MaterialAsset>()) {
-    return {AssetType::Material, ICON_FA_PALETTE};
+    return make(AssetType::Material);
   }
   if (asset->isTypeOf<MaterialInstanceAsset>()) {
-    return {AssetType::MaterialInstance, ICON_FA_FILL_DRIP};
+    return make(AssetType::MaterialInstance);
   }
   if (asset->isTypeOf<PrefabAsset>()) {
-    return {AssetType::Prefab, ICON_FA_CUBES};
+    return make(AssetType::Prefab);
   }
   if (asset->isTypeOf<SceneAsset>()) {
-    return {AssetType::Scene, ICON_FA_MAP};
+    return make(AssetType::Scene);
   }
   if (asset->isTypeOf<SkeletonAsset>()) {
-    return {AssetType::Skeleton, ICON_FA_BONE};
+    return make(AssetType::Skeleton);
   }
   if (asset->isTypeOf<AnimationClipAsset>()) {
-    return {AssetType::Animation, ICON_FA_RUNNING};
+    return make(AssetType::Animation);
   }
   if (asset->isTypeOf<AnimationGraphAsset>()) {
-    return {AssetType::AnimationGraph, ICON_FA_PROJECT_DIAGRAM};
+    return make(AssetType::AnimationGraph);
   }
   if (asset->isTypeOf<ScriptAsset>()) {
-    return {AssetType::Script, ICON_FA_FILE_CODE};
+    return make(AssetType::Script);
   }
   if (asset->isTypeOf<SpriteAtlasAsset>()) {
-    return {AssetType::SpriteAtlas, ICON_FA_TH};
+    return make(AssetType::SpriteAtlas);
   }
   if (asset->isTypeOf<FontAsset>()) {
-    return {AssetType::Font, ICON_FA_FONT};
+    return make(AssetType::Font);
   }
   if (asset->isTypeOf<AudioClipAsset>()) {
-    return {AssetType::Audio, ICON_FA_VOLUME_UP};
+    return make(AssetType::Audio);
   }
   if (asset->isTypeOf<ShaderAsset>()) {
-    return {AssetType::Shader, ICON_FA_MAGIC};
+    return make(AssetType::Shader);
   }
   if (asset->isTypeOf<SpriteMaterialAsset>()) {
-    return {AssetType::SpriteMaterial, ICON_FA_PAINT_BRUSH};
+    return make(AssetType::SpriteMaterial);
   }
-  return {AssetType::Unknown, ICON_FA_FILE};
+  return make(AssetType::Unknown);
+}
+
+/*
+ */
+const ANSICHAR*
+UIHelpers::getAssetTypeIcon(AssetType type)
+{
+  switch (type) {
+  case AssetType::Model:
+    return ICON_FA_CUBE;
+  case AssetType::Texture:
+    return ICON_FA_IMAGE;
+  case AssetType::Material:
+    return ICON_FA_PALETTE;
+  case AssetType::Shader:
+    return ICON_FA_MAGIC;
+  case AssetType::Prefab:
+    return ICON_FA_CUBES;
+  case AssetType::Scene:
+    return ICON_FA_MAP;
+  case AssetType::Skeleton:
+    return ICON_FA_BONE;
+  case AssetType::Animation:
+    return ICON_FA_RUNNING;
+  case AssetType::AnimationGraph:
+    return ICON_FA_PROJECT_DIAGRAM;
+  case AssetType::Script:
+    return ICON_FA_FILE_CODE;
+  case AssetType::SpriteAtlas:
+    return ICON_FA_TH;
+  case AssetType::Font:
+    return ICON_FA_FONT;
+  case AssetType::Audio:
+    return ICON_FA_VOLUME_UP;
+  case AssetType::SpriteMaterial:
+    return ICON_FA_PAINT_BRUSH;
+  case AssetType::MaterialInstance:
+    return ICON_FA_FILL_DRIP;
+  case AssetType::Unknown:
+    break;
+  }
+  return ICON_FA_FILE;
+}
+
+/*
+ */
+const ANSICHAR*
+UIHelpers::getAssetTypeLabel(AssetType type)
+{
+  switch (type) {
+  case AssetType::Model:
+    return "Models";
+  case AssetType::Texture:
+    return "Textures";
+  case AssetType::Material:
+    return "Materials";
+  case AssetType::Shader:
+    return "Shaders";
+  case AssetType::Prefab:
+    return "Prefabs";
+  case AssetType::Scene:
+    return "Scenes";
+  case AssetType::Skeleton:
+    return "Skeletons";
+  case AssetType::Animation:
+    return "Animations";
+  case AssetType::AnimationGraph:
+    return "Animation Graphs";
+  case AssetType::Script:
+    return "Scripts";
+  case AssetType::SpriteAtlas:
+    return "Sprite Atlases";
+  case AssetType::Font:
+    return "Fonts";
+  case AssetType::Audio:
+    return "Audio";
+  case AssetType::SpriteMaterial:
+    return "Sprite Materials";
+  case AssetType::MaterialInstance:
+    return "Material Instances";
+  case AssetType::Unknown:
+    break;
+  }
+  return "Other";
 }
 
 /*

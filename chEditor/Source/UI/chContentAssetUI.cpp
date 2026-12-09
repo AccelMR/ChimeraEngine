@@ -8,6 +8,7 @@
 /************************************************************************/
 #include "chContentAssetUI.h"
 
+#include <bit>
 #include <cstring>
 #include <ctime>
 
@@ -30,7 +31,9 @@
 #include "chTextureAsset.h"
 #include "chAssetManager.h"
 #include "chAssetThumbnails.h"
+#include "chConsoleVariable.h"
 #include "chLogger.h"
+#include "chStringUtils.h"
 #include "chImportDialog.h"
 #include "chEditorScene.h"
 #include "chEditorSelection.h"
@@ -63,6 +66,110 @@ static bool bShowContentWindow = false;
 using namespace ContentAssetUIVars;
 
 namespace {
+
+ConsoleVariable<bool> g_cvarListView("Editor.ContentBrowserListView",
+                                     false,
+                                     "The Content Browser shows a table instead of tiles.");
+ConsoleVariable<float> g_cvarTileSize(
+    "Editor.ContentBrowserTileSize",
+    120.0f,
+    "Pixels per side of the Content Browser tiles, 50 to 300; Ctrl+wheel over them changes it.");
+ConsoleVariable<int32> g_cvarTypeFilter(
+    "Editor.ContentBrowserTypeFilter",
+    0,
+    "Asset types the Content Browser shows, one bit per type in the order of the editor's "
+    "AssetType; 0 shows every type.");
+
+constexpr float kMinTileSize = 50.0f;
+constexpr float kMaxTileSize = 300.0f;
+constexpr float kTileZoomStep = 10.0f;
+constexpr SIZE_T kMaxHistory = 64;
+
+// The order of the filter menu: what goes in a scene first, then by topic.
+constexpr AssetType kFilterTypes[] = {
+    AssetType::Scene,          AssetType::Prefab,         AssetType::Model,
+    AssetType::Material,       AssetType::MaterialInstance, AssetType::Texture,
+    AssetType::Shader,         AssetType::SpriteAtlas,    AssetType::SpriteMaterial,
+    AssetType::Skeleton,       AssetType::Animation,      AssetType::AnimationGraph,
+    AssetType::Script,         AssetType::Audio,          AssetType::Font,
+    AssetType::Unknown};
+static_assert(static_cast<SIZE_T>(AssetType::Unknown) < 32,
+              "The type filter keeps one bit per AssetType in an int32.");
+
+NODISCARD uint32
+getTypeBit(AssetType type)
+{
+  return 1u << static_cast<uint32>(type);
+}
+
+NODISCARD uint32
+getTypeFilter()
+{
+  return static_cast<uint32>(g_cvarTypeFilter.get());
+}
+
+NODISCARD float
+getTileSize()
+{
+  return Math::clamp(g_cvarTileSize.get(), kMinTileSize, kMaxTileSize);
+}
+
+void
+saveSetting(StringView key, StringView value)
+{
+  EngineConfig::setUserValue("Editor", "Editor", key, value);
+}
+
+void
+setTypeFilter(uint32 mask)
+{
+  g_cvarTypeFilter.set(static_cast<int32>(mask), ConsoleVariableSource::Console);
+  ANSICHAR buffer[StringUtils::MAX_INTEGER_CHARS];
+  saveSetting("ContentBrowserTypeFilter", StringUtils::toChars(buffer, g_cvarTypeFilter.get()));
+}
+
+void
+saveTileSize()
+{
+  ANSICHAR buffer[StringUtils::MAX_FLOAT_CHARS];
+  saveSetting("ContentBrowserTileSize", StringUtils::toChars(buffer, getTileSize()));
+}
+
+// "<icon>  <text>" into a stack buffer, for labels built at run time.
+template<SIZE_T N>
+const ANSICHAR*
+makeLabel(ANSICHAR (&out)[N], StringView icon, StringView text)
+{
+  SIZE_T used = 0;
+  for (const StringView part : {icon, StringView("  "), text}) {
+    for (const ANSICHAR c : part) {
+      if (used + 1 < N) {
+        out[used++] = c;
+      }
+    }
+  }
+  out[used] = '\0';
+  return out;
+}
+
+NODISCARD float
+getButtonWidth(const ANSICHAR* label)
+{
+  return ImGui::CalcTextSize(label, nullptr, true).x + ImGui::GetStyle().FramePadding.x * 2.0f;
+}
+
+// Buttons of the path look like text until the mouse is over them.
+void
+pushFlatButtonColors(bool bHoverable)
+{
+  ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+  ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
+                        bHoverable ? ImGui::GetStyleColorVec4(ImGuiCol_HeaderHovered)
+                                   : ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+  ImGui::PushStyleColor(ImGuiCol_ButtonActive,
+                        bHoverable ? ImGui::GetStyleColorVec4(ImGuiCol_HeaderActive)
+                                   : ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+}
 
 // Tiles take the frame colors of the theme, so they stand out from the panel in any theme.
 void
@@ -207,22 +314,21 @@ ContentAssetUI::renderContentAssetUI()
   }
 
   handleRenameShortcut();
-  renderSearchBar();
-  renderAssetTypeFilters();
-  renderViewModeControls();
+  handleNavigationShortcuts();
+  renderToolbar();
+  renderFilterChips();
+  ImGui::Separator();
 
   // The folder tree on the left, the current folder's contents on the right.
   renderFolderTree();
   ImGui::SameLine();
-  ImGui::BeginGroup();
-  renderBreadcrumb();
   renderAssetDisplayArea();
-  ImGui::EndGroup();
 
   if (m_requestedFolder != INVALID_FOLDER) {
     m_currentFolder = m_requestedFolder;
     m_requestedFolder = INVALID_FOLDER;
     m_selectedFolder = INVALID_FOLDER;
+    m_bRevealCurrentFolder = true;
     // Assets of a folder no longer shown would move with a drag without being seen.
     if (m_selectedAssets.size() > 1) {
       m_selectedAssets.assign(1, m_selectedAssets.back());
@@ -232,6 +338,10 @@ ContentAssetUI::renderContentAssetUI()
   if (m_bMoveRequested && !m_bOpenMoveConfirmation) {
     applyPendingMove();
   }
+  if (m_bTileSizeChanged && !ImGui::GetIO().KeyCtrl) {
+    saveTileSize();
+    m_bTileSizeChanged = false;
+  }
 
   ImGui::End();
 }
@@ -239,94 +349,325 @@ ContentAssetUI::renderContentAssetUI()
 /*
  */
 void
-ContentAssetUI::renderSearchBar()
+ContentAssetUI::renderToolbar()
 {
-  ImGui::SetNextItemWidth(-1.0f);
-
-  if (ImGui::InputTextWithHint("##search", "Search assets...", searchBuffer,
-                               sizeof(searchBuffer))) {
-    m_needsFilterUpdate = true;
+  if (ImGui::Button(ICON_FA_PLUS "  Add")) {
+    ImGui::OpenPopup("AddMenu");
   }
-
-  ImGui::Separator();
-}
-
-/*
- */
-void
-ContentAssetUI::renderAssetTypeFilters()
-{
-  if (ImGui::Button(ICON_FA_TH_LARGE "  All")) {
-    showAllTypes = true;
-    showModels = showTextures = showMaterials = showOther = true;
-    m_needsFilterUpdate = true;
-  }
-  ImGui::SameLine();
-
-  if (ImGui::Button(ICON_FA_CUBE "  Models")) {
-    showAllTypes = false;
-    showModels = true;
-    showTextures = showMaterials = showOther = false;
-    m_needsFilterUpdate = true;
-  }
-  ImGui::SameLine();
-
-  if (ImGui::Button(ICON_FA_IMAGE "  Textures")) {
-    showAllTypes = false;
-    showTextures = true;
-    showModels = showMaterials = showOther = false;
-    m_needsFilterUpdate = true;
-  }
-  ImGui::SameLine();
-
-  if (ImGui::Button(ICON_FA_PALETTE "  Materials")) {
-    showAllTypes = false;
-    showMaterials = true;
-    showModels = showTextures = showOther = false;
-    m_needsFilterUpdate = true;
-  }
-  ImGui::SameLine();
-
-  if (ImGui::Button(ICON_FA_FILE "  Other")) {
-    showAllTypes = false;
-    showOther = true;
-    showModels = showTextures = showMaterials = false;
-    m_needsFilterUpdate = true;
-  }
-
-  ImGui::Separator();
-}
-
-/*
- */
-void
-ContentAssetUI::renderViewModeControls()
-{
-  if (ImGui::RadioButton("Grid View", gridView)) {
-    gridView = true;
-  }
-  ImGui::SameLine();
-
-  if (ImGui::RadioButton("List View", !gridView)) {
-    gridView = false;
-  }
-
-  if (gridView) {
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(100.0f);
-    ImGui::SliderFloat("Size", &gridSize, 50.0f, 300.0f, "%.0f");
-  }
-  ImGui::SameLine();
-  if (ImGui::Button(ICON_FA_COG "##ThumbnailSettings")) {
-    ImGui::OpenPopup("ThumbnailSettings");
-  }
-  ImGui::SetItemTooltip("Thumbnail settings");
-  if (ImGui::BeginPopup("ThumbnailSettings")) {
-    AssetThumbnails::renderSettings();
+  ImGui::SetItemTooltip("Create a folder or an asset in this folder");
+  if (ImGui::BeginPopup("AddMenu")) {
+    renderCreateMenuItems();
     ImGui::EndPopup();
   }
+#if USING(CH_CODECS)
+  ImGui::SameLine();
+  if (ImGui::Button(ICON_FA_FILE_IMPORT "  Import")) {
+    ImGui::OpenPopup("ImportMenu");
+  }
+  ImGui::SetItemTooltip("Import a file into this folder");
+  if (ImGui::BeginPopup("ImportMenu")) {
+    renderImportMenuItems();
+    ImGui::EndPopup();
+  }
+#endif // USING(CH_CODECS)
 
+  const ImGuiStyle& style = ImGui::GetStyle();
+  ImGui::SameLine(0.0f, style.ItemSpacing.x * 3.0f);
+  renderNavigationButtons();
+  ImGui::SameLine();
+
+  ANSICHAR filterLabel[32];
+  const uint32 activeFilters = static_cast<uint32>(std::popcount(getTypeFilter()));
+  if (activeFilters == 0) {
+    StringUtils::copyToBuffer(filterLabel, ICON_FA_FILTER "##TypeFilter");
+  }
+  else {
+    ANSICHAR count[StringUtils::MAX_INTEGER_CHARS];
+    makeLabel(filterLabel, ICON_FA_FILTER, StringUtils::toChars(count, activeFilters));
+  }
+  const ANSICHAR* viewLabel = g_cvarListView.get() ? ICON_FA_TH_LARGE : ICON_FA_LIST;
+
+  // The right side keeps its width; the path takes what is left.
+  const float lineStart = ImGui::GetCursorPosX();
+  const float available = ImGui::GetContentRegionAvail().x;
+  const float fontSize = ImGui::GetFontSize();
+  const float searchWidth = Math::clamp(available * 0.3f, fontSize * 8.0f, fontSize * 16.0f);
+  const float rightWidth = searchWidth + getButtonWidth(filterLabel) +
+                           getButtonWidth(viewLabel) + getButtonWidth(ICON_FA_COG) +
+                           style.ItemSpacing.x * 3.0f;
+  renderBreadcrumb(available - rightWidth - style.ItemSpacing.x * 2.0f);
+
+  ImGui::SameLine(Math::max(lineStart + available - rightWidth, ImGui::GetCursorPosX()));
+  ImGui::SetNextItemWidth(searchWidth);
+  if (ImGui::InputTextWithHint("##search", ICON_FA_SEARCH "  Search", m_searchBuffer,
+                               sizeof(m_searchBuffer),
+                               ImGuiInputTextFlags_EscapeClearsAll)) {
+    m_needsFilterUpdate = true;
+  }
+  ImGui::SetItemTooltip("Searches this folder and its subfolders; Esc clears it.");
+
+  ImGui::SameLine();
+  renderTypeFilterButton(filterLabel);
+
+  ImGui::SameLine();
+  if (ImGui::Button(viewLabel)) {
+    g_cvarListView.set(!g_cvarListView.get(), ConsoleVariableSource::Console);
+    saveSetting("ContentBrowserListView", g_cvarListView.get() ? "true" : "false");
+  }
+  ImGui::SetItemTooltip(g_cvarListView.get() ? "Show as tiles" : "Show as a list");
+
+  ImGui::SameLine();
+  renderViewSettings();
+}
+
+/*
+ */
+void
+ContentAssetUI::renderNavigationButtons()
+{
+  ImGui::BeginDisabled(m_backHistory.empty());
+  if (ImGui::Button(ICON_FA_ARROW_LEFT)) {
+    goBack();
+  }
+  ImGui::SetItemTooltip("Back (Alt+Left or the mouse back button)");
+  ImGui::EndDisabled();
+
+  ImGui::SameLine();
+  ImGui::BeginDisabled(m_forwardHistory.empty());
+  if (ImGui::Button(ICON_FA_ARROW_RIGHT)) {
+    goForward();
+  }
+  ImGui::SetItemTooltip("Forward (Alt+Right or the mouse forward button)");
+  ImGui::EndDisabled();
+
+  ImGui::SameLine();
+  ImGui::BeginDisabled(m_folders[m_currentFolder].parent == INVALID_FOLDER);
+  if (ImGui::Button(ICON_FA_ARROW_UP)) {
+    goUp();
+  }
+  ImGui::SetItemTooltip("Parent folder (Alt+Up)");
+  ImGui::EndDisabled();
+}
+
+/*
+ */
+void
+ContentAssetUI::handleNavigationShortcuts()
+{
+  // ImGui numbers the mouse side buttons 3 (back) and 4 (forward).
+  constexpr ImGuiMouseButton kMouseBack = 3;
+  constexpr ImGuiMouseButton kMouseForward = 4;
+  if (ImGui::IsWindowHovered(ImGuiHoveredFlags_RootAndChildWindows)) {
+    if (ImGui::IsMouseClicked(kMouseBack)) {
+      goBack();
+    }
+    else if (ImGui::IsMouseClicked(kMouseForward)) {
+      goForward();
+    }
+  }
+
+  const ImGuiIO& io = ImGui::GetIO();
+  if (!io.KeyAlt || io.WantTextInput ||
+      !ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) {
+    return;
+  }
+  if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow, false)) {
+    goBack();
+  }
+  else if (ImGui::IsKeyPressed(ImGuiKey_RightArrow, false)) {
+    goForward();
+  }
+  else if (ImGui::IsKeyPressed(ImGuiKey_UpArrow, false)) {
+    goUp();
+  }
+}
+
+/*
+ */
+void
+ContentAssetUI::pushHistory(Vector<Path>& history)
+{
+  if (history.size() >= kMaxHistory) {
+    history.erase(history.begin());
+  }
+  history.push_back(getCurrentFolderPath());
+}
+
+/*
+ * Folders deleted or moved since are skipped.
+ */
+void
+ContentAssetUI::goBack()
+{
+  while (!m_backHistory.empty()) {
+    const uint32 target = findFolder(m_backHistory.back());
+    m_backHistory.pop_back();
+    if (target != INVALID_FOLDER && target != m_currentFolder) {
+      pushHistory(m_forwardHistory);
+      m_requestedFolder = target;
+      return;
+    }
+  }
+}
+
+/*
+ */
+void
+ContentAssetUI::goForward()
+{
+  while (!m_forwardHistory.empty()) {
+    const uint32 target = findFolder(m_forwardHistory.back());
+    m_forwardHistory.pop_back();
+    if (target != INVALID_FOLDER && target != m_currentFolder) {
+      pushHistory(m_backHistory);
+      m_requestedFolder = target;
+      return;
+    }
+  }
+}
+
+/*
+ */
+void
+ContentAssetUI::goUp()
+{
+  const uint32 parent = m_folders[m_currentFolder].parent;
+  if (parent != INVALID_FOLDER) {
+    requestFolder(parent);
+  }
+}
+
+/*
+ */
+void
+ContentAssetUI::renderTypeFilterButton(const ANSICHAR* label)
+{
+  const uint32 filter = getTypeFilter();
+  if (filter != 0) {
+    ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_HeaderActive));
+  }
+  if (ImGui::Button(label)) {
+    ImGui::OpenPopup("TypeFilter");
+  }
+  if (filter != 0) {
+    ImGui::PopStyleColor();
+  }
+  ImGui::SetItemTooltip("Show only some asset types");
+
+  if (!ImGui::BeginPopup("TypeFilter")) {
+    return;
+  }
+  if (ImGui::MenuItem("Show All Types", nullptr, filter == 0)) {
+    setTypeFilter(0);
+    m_needsFilterUpdate = true;
+  }
   ImGui::Separator();
+  // Ticking several types keeps the menu open.
+  ImGui::PushItemFlag(ImGuiItemFlags_AutoClosePopups, false);
+  for (const AssetType type : kFilterTypes) {
+    ANSICHAR itemLabel[64];
+    makeLabel(itemLabel, UIHelpers::getAssetTypeIcon(type), UIHelpers::getAssetTypeLabel(type));
+    const uint32 bit = getTypeBit(type);
+    if (ImGui::MenuItem(itemLabel, nullptr, (filter & bit) != 0)) {
+      setTypeFilter(filter ^ bit);
+      m_needsFilterUpdate = true;
+    }
+  }
+  ImGui::PopItemFlag();
+  ImGui::EndPopup();
+}
+
+/*
+ */
+void
+ContentAssetUI::renderFilterChips()
+{
+  const uint32 filter = getTypeFilter();
+  if (filter == 0) {
+    return;
+  }
+
+  // Chips wrap to a new line when the next one does not fit.
+  const float lineEnd = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+  const float spacing = ImGui::GetStyle().ItemSpacing.x;
+  bool bFirst = true;
+  const auto placeNext = [&](float width) {
+    if (!bFirst && ImGui::GetItemRectMax().x + spacing + width <= lineEnd) {
+      ImGui::SameLine();
+    }
+    bFirst = false;
+  };
+
+  ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_Header));
+  for (const AssetType type : kFilterTypes) {
+    const uint32 bit = getTypeBit(type);
+    if ((filter & bit) == 0) {
+      continue;
+    }
+    ANSICHAR text[64];
+    makeLabel(text, UIHelpers::getAssetTypeIcon(type), UIHelpers::getAssetTypeLabel(type));
+    ANSICHAR label[80];
+    makeLabel(label, text, ICON_FA_TIMES);
+    placeNext(getButtonWidth(label));
+    ImGui::PushID(static_cast<int32>(type));
+    if (ImGui::SmallButton(label)) {
+      setTypeFilter(filter & ~bit);
+      m_needsFilterUpdate = true;
+    }
+    ImGui::SetItemTooltip("Stop showing only this type");
+    ImGui::PopID();
+  }
+  ImGui::PopStyleColor();
+
+  placeNext(getButtonWidth("Clear Filters"));
+  if (ImGui::SmallButton("Clear Filters")) {
+    setTypeFilter(0);
+    m_needsFilterUpdate = true;
+  }
+}
+
+/*
+ */
+void
+ContentAssetUI::renderViewSettings()
+{
+  if (ImGui::Button(ICON_FA_COG "##ViewSettings")) {
+    ImGui::OpenPopup("ViewSettings");
+  }
+  ImGui::SetItemTooltip("Tile size and thumbnails");
+  if (!ImGui::BeginPopup("ViewSettings")) {
+    return;
+  }
+
+  ImGui::SeparatorText("Tiles");
+  float tileSize = getTileSize();
+  ImGui::SetNextItemWidth(ImGui::GetFontSize() * 10.0f);
+  if (ImGui::SliderFloat("Tile Size", &tileSize, kMinTileSize, kMaxTileSize, "%.0f")) {
+    g_cvarTileSize.set(tileSize, ConsoleVariableSource::Console);
+  }
+  ImGui::SetItemTooltip("Ctrl+wheel over the tiles also changes it.");
+  if (ImGui::IsItemDeactivatedAfterEdit()) {
+    saveTileSize();
+  }
+
+  ImGui::SeparatorText("Thumbnails");
+  AssetThumbnails::renderSettings();
+  ImGui::EndPopup();
+}
+
+/*
+ */
+void
+ContentAssetUI::handleTileZoom()
+{
+  const float wheel = ImGui::GetIO().MouseWheel;
+  if (wheel == 0.0f || !ImGui::IsWindowHovered()) {
+    return;
+  }
+  g_cvarTileSize.set(Math::clamp(getTileSize() + wheel * kTileZoomStep, kMinTileSize,
+                                 kMaxTileSize),
+                     ConsoleVariableSource::Console);
+  m_bTileSizeChanged = true;
 }
 
 /*
@@ -338,13 +679,19 @@ ContentAssetUI::renderAssetDisplayArea()
     rebuildVisibleAssets();
   }
 
-  ImGui::BeginChild("AssetArea", ImVec2(0, 0), false);
+  // With Ctrl held the wheel zooms the tiles instead of scrolling them.
+  const bool bZoom = !g_cvarListView.get() && ImGui::GetIO().KeyCtrl;
+  ImGui::BeginChild("AssetArea", ImVec2(0, 0), ImGuiChildFlags_None,
+                    bZoom ? ImGuiWindowFlags_NoScrollWithMouse : ImGuiWindowFlags_None);
+  if (bZoom) {
+    handleTileZoom();
+  }
 
-  if (gridView) {
-    renderGridView();
+  if (g_cvarListView.get()) {
+    renderListView();
   }
   else {
-    renderListView();
+    renderGridView();
   }
 
   handleEmptyAreaContextMenu();
@@ -390,7 +737,7 @@ ContentAssetUI::passesFolderFilter(const SPtr<IAsset>& asset) const
   if (assetFolder == folder) {
     return true;
   }
-  return searchBuffer[0] != '\0' && assetFolder.size() > folder.size() &&
+  return m_searchBuffer[0] != '\0' && assetFolder.size() > folder.size() &&
          assetFolder.starts_with(folder) && assetFolder[folder.size()] == '/';
 }
 
@@ -399,7 +746,7 @@ ContentAssetUI::passesFolderFilter(const SPtr<IAsset>& asset) const
 bool
 ContentAssetUI::passesSearchFilter(const SPtr<IAsset>& asset) const
 {
-  return StringUtils::containsIgnoreCase(asset->getName(), searchBuffer);
+  return StringUtils::containsIgnoreCase(asset->getName(), m_searchBuffer);
 }
 
 /*
@@ -407,21 +754,8 @@ ContentAssetUI::passesSearchFilter(const SPtr<IAsset>& asset) const
 bool
 ContentAssetUI::passesTypeFilter(const SPtr<IAsset>& asset) const
 {
-  if (showAllTypes) {
-    return true;
-  }
-
-  switch (UIHelpers::getIconFromAssetType(asset).type) {
-  case AssetType::Model:
-    return showModels;
-  case AssetType::Texture:
-    return showTextures;
-  case AssetType::Material:
-  case AssetType::MaterialInstance:
-    return showMaterials;
-  default:
-    return showOther;
-  }
+  const uint32 filter = getTypeFilter();
+  return filter == 0 || (filter & getTypeBit(UIHelpers::getIconFromAssetType(asset).type)) != 0;
 }
 
 /*
@@ -429,7 +763,8 @@ ContentAssetUI::passesTypeFilter(const SPtr<IAsset>& asset) const
 void
 ContentAssetUI::renderGridView()
 {
-  int32 columns = static_cast<int32>(ImGui::GetContentRegionAvail().x / (gridSize + 10.0f));
+  const float tileSize = getTileSize();
+  int32 columns = static_cast<int32>(ImGui::GetContentRegionAvail().x / (tileSize + 10.0f));
   if (columns < 1) {
     columns = 1;
   }
@@ -568,8 +903,9 @@ ContentAssetUI::renderListAssetItem(const SPtr<IAsset>& asset)
 void
 ContentAssetUI::renderAssetIconButton(const SPtr<IAsset>& asset)
 {
+  const float tileSize = getTileSize();
   const AssetIcon assetIcon = UIHelpers::getIconFromAssetType(asset);
-  const ImVec2 buttonSize(gridSize, gridSize);
+  const ImVec2 buttonSize(tileSize, tileSize);
 
   pushTileColors();
 
@@ -609,7 +945,7 @@ ContentAssetUI::renderAssetIconButton(const SPtr<IAsset>& asset)
     return;
   }
   const ImVec2 iconPos =
-      ImVec2(buttonMin.x + (gridSize - 32) * 0.5f, buttonMin.y + (gridSize - 32) * 0.5f - 10);
+      ImVec2(buttonMin.x + (tileSize - 32) * 0.5f, buttonMin.y + (tileSize - 32) * 0.5f - 10);
   drawList->AddText(ImGui::GetFont(), 32.0f, iconPos, IM_COL32(255, 255, 255, 255),
                     assetIcon.icon);
 }
@@ -619,6 +955,7 @@ ContentAssetUI::renderAssetIconButton(const SPtr<IAsset>& asset)
 void
 ContentAssetUI::renderAssetNameInGrid(const SPtr<IAsset>& asset)
 {
+  const float tileSize = getTileSize();
   if (renderInlineRename(asset)) {
     return;
   }
@@ -627,7 +964,7 @@ ContentAssetUI::renderAssetNameInGrid(const SPtr<IAsset>& asset)
   const ANSICHAR* displayName = shortenName(asset->getName(), shortName);
 
   ImGui::SetCursorPosX(ImGui::GetCursorPosX() +
-                       (gridSize - ImGui::CalcTextSize(displayName).x) * 0.5f);
+                       (tileSize - ImGui::CalcTextSize(displayName).x) * 0.5f);
 
   ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
   ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
@@ -880,8 +1217,8 @@ ContentAssetUI::startFolderRename(uint32 folderIndex)
 
   cancelInlineRename();
   // A search hides the folders, and with them the tile that holds the field.
-  if (searchBuffer[0] != '\0') {
-    searchBuffer[0] = '\0';
+  if (m_searchBuffer[0] != '\0') {
+    m_searchBuffer[0] = '\0';
     m_needsFilterUpdate = true;
   }
   m_isRenaming = true;
@@ -1548,7 +1885,7 @@ ContentAssetUI::getVisibleSubfolders() const
 {
   // A search lists assets from every subfolder, so the folders themselves are hidden.
   static const Vector<uint32> kNoFolders;
-  return searchBuffer[0] != '\0' ? kNoFolders : m_folders[m_currentFolder].children;
+  return m_searchBuffer[0] != '\0' ? kNoFolders : m_folders[m_currentFolder].children;
 }
 
 /*
@@ -1564,6 +1901,11 @@ ContentAssetUI::getCurrentFolderPath() const
 void
 ContentAssetUI::requestFolder(uint32 folderIndex)
 {
+  if (folderIndex >= m_folders.size() || folderIndex == m_currentFolder) {
+    return;
+  }
+  pushHistory(m_backHistory);
+  m_forwardHistory.clear();
   m_requestedFolder = folderIndex;
 }
 
@@ -1633,34 +1975,131 @@ ContentAssetUI::renderFolderTreeNode(uint32 folderIndex)
 /*
  */
 void
-ContentAssetUI::renderBreadcrumb()
+ContentAssetUI::renderBreadcrumb(float maxWidth)
 {
-  // From the current folder up to /Game, then drawn from the top.
+  // Folders from /Game down to the current one.
   constexpr uint32 kMaxDepth = 32;
   Array<uint32, kMaxDepth> chain{};
   uint32 depth = 0;
   for (uint32 i = m_currentFolder; i != INVALID_FOLDER && depth < kMaxDepth;
        i = m_folders[i].parent) {
-    chain[depth++] = i;
+    ++depth;
+  }
+  uint32 slot = depth;
+  for (uint32 i = m_currentFolder; slot > 0; i = m_folders[i].parent) {
+    chain[--slot] = i;
   }
 
-  ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
-  for (uint32 i = depth; i > 0; --i) {
-    const uint32 folderIndex = chain[i - 1];
-    ImGui::PushID(static_cast<int32>(folderIndex));
-    if (ImGui::SmallButton(m_folders[folderIndex].name.c_str())) {
-      requestFolder(folderIndex);
+  const ImGuiStyle& style = ImGui::GetStyle();
+  ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,
+                      ImVec2(style.FramePadding.x * 0.5f, style.FramePadding.y));
+  ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, style.ItemSpacing.y));
+
+  // A folder's chevron lists its subfolders, so folders without any have none.
+  const float chevronWidth = getButtonWidth(ICON_FA_CHEVRON_RIGHT);
+  Array<float, kMaxDepth> widths{};
+  float shownWidth = 0.0f;
+  for (uint32 i = 0; i < depth; ++i) {
+    const FolderNode& folder = m_folders[chain[i]];
+    widths[i] = getButtonWidth(folder.name.c_str()) +
+                (folder.children.empty() ? 0.0f : chevronWidth);
+    shownWidth += widths[i];
+  }
+  // Folders at the start that do not fit go into the menu; the current one always shows.
+  const float ellipsisWidth = getButtonWidth(ICON_FA_ELLIPSIS_H);
+  uint32 firstShown = 0;
+  while (firstShown + 1 < depth &&
+         shownWidth + (firstShown > 0 ? ellipsisWidth : 0.0f) > maxWidth) {
+    shownWidth -= widths[firstShown];
+    ++firstShown;
+  }
+
+  if (firstShown > 0) {
+    pushFlatButtonColors(true);
+    if (ImGui::Button(ICON_FA_ELLIPSIS_H "##HiddenFolders")) {
+      ImGui::OpenPopup("HiddenFolders");
     }
-    acceptFolderDrop(m_folders[folderIndex].path);
+    ImGui::PopStyleColor(3);
+    if (ImGui::BeginPopup("HiddenFolders")) {
+      for (uint32 i = 0; i < firstShown; ++i) {
+        ANSICHAR label[300];
+        makeLabel(label, UIHelpers::getFolderIcon(false), m_folders[chain[i]].name);
+        ImGui::PushID(static_cast<int32>(chain[i]));
+        if (ImGui::MenuItem(label)) {
+          requestFolder(chain[i]);
+        }
+        ImGui::PopID();
+      }
+      ImGui::EndPopup();
+    }
+    ImGui::SameLine();
+  }
+
+  for (uint32 i = firstShown; i < depth; ++i) {
+    const uint32 folderIndex = chain[i];
+    ImGui::PushID(static_cast<int32>(folderIndex));
+    renderBreadcrumbSegment(folderIndex);
+    if (!m_folders[folderIndex].children.empty()) {
+      ImGui::SameLine();
+      renderBreadcrumbChevron(folderIndex, i + 1 < depth ? chain[i + 1] : INVALID_FOLDER);
+    }
     ImGui::PopID();
-    if (i > 1) {
-      ImGui::SameLine(0.0f, 2.0f);
-      ImGui::TextDisabled(">");
-      ImGui::SameLine(0.0f, 2.0f);
+    if (i + 1 < depth) {
+      ImGui::SameLine();
     }
   }
-  ImGui::PopStyleColor();
-  ImGui::Separator();
+
+  ImGui::PopStyleVar(2);
+}
+
+/*
+ */
+void
+ContentAssetUI::renderBreadcrumbSegment(uint32 folderIndex)
+{
+  const bool bCurrent = folderIndex == m_currentFolder;
+  pushFlatButtonColors(!bCurrent);
+  ImVec4 textColor = ImGui::GetStyleColorVec4(ImGuiCol_Text);
+  if (!bCurrent) {
+    textColor.w *= 0.7f;
+  }
+  ImGui::PushStyleColor(ImGuiCol_Text, textColor);
+  if (ImGui::Button(m_folders[folderIndex].name.c_str()) && !bCurrent) {
+    requestFolder(folderIndex);
+  }
+  ImGui::PopStyleColor(4);
+  if (!bCurrent && ImGui::IsItemHovered()) {
+    ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+  }
+  acceptFolderDrop(m_folders[folderIndex].path);
+  handleFolderContextMenu(folderIndex);
+}
+
+/*
+ */
+void
+ContentAssetUI::renderBreadcrumbChevron(uint32 folderIndex, uint32 shownChild)
+{
+  pushFlatButtonColors(true);
+  ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+  if (ImGui::Button(ICON_FA_CHEVRON_RIGHT "##Subfolders")) {
+    ImGui::OpenPopup("Subfolders");
+  }
+  ImGui::PopStyleColor(4);
+
+  if (!ImGui::BeginPopup("Subfolders")) {
+    return;
+  }
+  for (const uint32 child : m_folders[folderIndex].children) {
+    ANSICHAR label[300];
+    makeLabel(label, UIHelpers::getFolderIcon(false), m_folders[child].name);
+    ImGui::PushID(static_cast<int32>(child));
+    if (ImGui::MenuItem(label, nullptr, child == shownChild)) {
+      requestFolder(child);
+    }
+    ImGui::PopID();
+  }
+  ImGui::EndPopup();
 }
 
 /*
@@ -1668,6 +2107,7 @@ ContentAssetUI::renderBreadcrumb()
 void
 ContentAssetUI::renderGridFolderItem(uint32 folderIndex, int32 column)
 {
+  const float tileSize = getTileSize();
   if (column > 0) {
     ImGui::SameLine();
   }
@@ -1677,7 +2117,7 @@ ContentAssetUI::renderGridFolderItem(uint32 folderIndex, int32 column)
   ImGui::BeginGroup();
 
   pushTileColors();
-  ImGui::Button("##folder", ImVec2(gridSize, gridSize));
+  ImGui::Button("##folder", ImVec2(tileSize, tileSize));
   ImGui::PopStyleColor(3);
   if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
     m_selectedFolder = folderIndex;
@@ -1697,7 +2137,7 @@ ContentAssetUI::renderGridFolderItem(uint32 folderIndex, int32 column)
 
   const ImVec2 buttonMin = ImGui::GetItemRectMin();
   const ImVec2 iconPos =
-      ImVec2(buttonMin.x + (gridSize - 32) * 0.5f, buttonMin.y + (gridSize - 32) * 0.5f - 10);
+      ImVec2(buttonMin.x + (tileSize - 32) * 0.5f, buttonMin.y + (tileSize - 32) * 0.5f - 10);
   ImGui::GetWindowDrawList()->AddText(ImGui::GetFont(), 32.0f, iconPos,
                                       IM_COL32(230, 190, 90, 255),
                                       UIHelpers::getFolderIcon(false));
@@ -1706,7 +2146,7 @@ ContentAssetUI::renderGridFolderItem(uint32 folderIndex, int32 column)
     ShortName shortName;
     const ANSICHAR* displayName = shortenName(folder.name.c_str(), shortName);
     ImGui::SetCursorPosX(ImGui::GetCursorPosX() +
-                         (gridSize - ImGui::CalcTextSize(displayName).x) * 0.5f);
+                         (tileSize - ImGui::CalcTextSize(displayName).x) * 0.5f);
     ImGui::TextUnformatted(displayName);
   }
 
@@ -1777,6 +2217,19 @@ ContentAssetUI::handleFolderContextMenu(uint32 folderIndex)
     m_selectedFolder = folderIndex;
   }
 
+  if (ImGui::MenuItem(ICON_FA_FOLDER_PLUS "  New Folder")) {
+    createFolder(folderIndex);
+  }
+
+  ImGui::Separator();
+  if (ImGui::MenuItem(ICON_FA_COPY "  Copy Path")) {
+    ImGui::SetClipboardText(m_folders[folderIndex].path.toString().c_str());
+  }
+  ImGui::SetItemTooltip("%s", m_folders[folderIndex].path.toString().c_str());
+  if (ImGui::MenuItem(ICON_FA_EXTERNAL_LINK_ALT "  Show in Explorer")) {
+    UIHelpers::openFileInSystem(m_folders[folderIndex].path);
+  }
+
   ImGui::Separator();
   // Like a single asset, a folder whose assets are loaded may still be in use.
   uint32 assetCount = 0;
@@ -1830,9 +2283,10 @@ ContentAssetUI::openAsset(const SPtr<IAsset>& asset)
 /*
  */
 void
-ContentAssetUI::createFolder()
+ContentAssetUI::createFolder(uint32 parentIndex)
 {
-  const Path& parent = getCurrentFolderPath();
+  // Copied, because reading the tree again replaces the nodes.
+  const Path parent = m_folders[parentIndex].path;
   String name = "NewFolder";
   for (uint32 suffix = 1; findFolder(parent.join(Path(name))) != INVALID_FOLDER; ++suffix) {
     name = StringUtils::format("NewFolder{0}", suffix);
@@ -1844,6 +2298,8 @@ ContentAssetUI::createFolder()
     return;
   }
   rebuildFolderTree();
+  // The rename field is drawn in the folder's tile, so its parent must be the folder shown.
+  requestFolder(findFolder(parent));
   const uint32 created = findFolder(folder);
   if (created != INVALID_FOLDER) {
     m_selectedFolder = created;
@@ -1999,90 +2455,103 @@ ContentAssetUI::renderEmptyAreaContextMenu()
     }
   }
 
-  ImGui::Separator();
-
-  if (ImGui::BeginMenu(ICON_FA_FILE_IMPORT "  Import Asset")) {
-    ImGui::Separator();
 #if USING(CH_CODECS)
-    AssetCodecManager& codecManager = AssetCodecManager::instance();
-    AssetManager& assetManager = AssetManager::instance();
-    for (const auto& codec : codecManager.getAllCodecs()) {
-      for (const auto& assetType : codec->getSupportedAssetTypes()) {
-        const String& codecTypeName = assetManager.getAssetTypeName(assetType);
-        if (ImGui::MenuItem(codecTypeName.c_str())) {
-          ImportDialog::open(*codec, getCurrentFolderPath());
-          ImGui::EndMenu();
-          ImGui::EndPopup();
-          return;
-        }
-      }
-    }
-#endif // USING(CH_CODECS)
+  ImGui::Separator();
+  if (ImGui::BeginMenu(ICON_FA_FILE_IMPORT "  Import Asset")) {
+    renderImportMenuItems();
     ImGui::EndMenu();
   }
+#endif // USING(CH_CODECS)
 
   ImGui::Separator();
-
   if (ImGui::BeginMenu(ICON_FA_PLUS "  Create")) {
-    if (ImGui::MenuItem(ICON_FA_FOLDER_PLUS "  Folder")) {
-      createFolder();
-    }
-    ImGui::Separator();
-    if (ImGui::MenuItem(ICON_FA_PALETTE "  Material")) {
-      // Saved at once, so a model or object can reference it before "Save All".
-      AssetManager& assetManager = AssetManager::instance();
-      const Path& folder = getCurrentFolderPath();
-      const SPtr<MaterialAsset> material =
-          assetManager.createAsset<MaterialAsset>(
-              assetManager.makeUniqueAssetName(folder, "M_New"), folder).lock();
-      if (material && assetManager.saveAsset(material)) {
-        onAssetCreated(material);
-      }
-      else {
-        CH_LOG_ERROR(ContentAssetUILog, "Failed to create a material.");
-        refreshAssets();
-      }
-    }
-    if (ImGui::MenuItem(ICON_FA_FILL_DRIP "  Material Instance")) {
-      const SPtr<IAsset> instance = createMaterialInstance(nullptr);
-      onAssetCreated(instance);
-      if (instance) {
-        AssetInspectorUI::open(instance);
-      }
-    }
-    if (ImGui::MenuItem(ICON_FA_FILE_CODE "  Script")) {
-      onAssetCreated(createScript());
-    }
-    if (ImGui::MenuItem(ICON_FA_PROJECT_DIAGRAM "  Animation Graph")) {
-      onAssetCreated(createAnimationGraph());
-    }
-    if (ImGui::MenuItem(ICON_FA_TH "  Sprite Atlas")) {
-      const SPtr<IAsset> atlas = createSpriteAtlas(nullptr);
-      onAssetCreated(atlas);
-      if (atlas) {
-        AssetInspectorUI::open(atlas);
-      }
-    }
-    if (ImGui::MenuItem(ICON_FA_PAINT_BRUSH "  Sprite Material")) {
-      // Saved at once, so a sprite can take it before anything is edited; the shader is
-      // picked in the Asset Inspector.
-      AssetManager& assetManager = AssetManager::instance();
-      const Path& folder = getCurrentFolderPath();
-      const SPtr<SpriteMaterialAsset> material =
-          assetManager.createAsset<SpriteMaterialAsset>(
-              assetManager.makeUniqueAssetName(folder, "SM_New"), folder).lock();
-      if (material && assetManager.saveAsset(material)) {
-        onAssetCreated(material);
-        AssetInspectorUI::open(material);
-      }
-      else {
-        CH_LOG_ERROR(ContentAssetUILog, "Failed to create a sprite material.");
-        refreshAssets();
-      }
-    }
+    renderCreateMenuItems();
     ImGui::EndMenu();
   }
 
   ImGui::EndPopup();
+}
+
+/*
+ */
+void
+ContentAssetUI::renderImportMenuItems()
+{
+#if USING(CH_CODECS)
+  AssetCodecManager& codecManager = AssetCodecManager::instance();
+  AssetManager& assetManager = AssetManager::instance();
+  for (const auto& codec : codecManager.getAllCodecs()) {
+    for (const auto& assetType : codec->getSupportedAssetTypes()) {
+      const String& codecTypeName = assetManager.getAssetTypeName(assetType);
+      if (ImGui::MenuItem(codecTypeName.c_str())) {
+        ImportDialog::open(*codec, getCurrentFolderPath());
+        return;
+      }
+    }
+  }
+#endif // USING(CH_CODECS)
+}
+
+/*
+ */
+void
+ContentAssetUI::renderCreateMenuItems()
+{
+  if (ImGui::MenuItem(ICON_FA_FOLDER_PLUS "  Folder")) {
+    createFolder(m_currentFolder);
+  }
+  ImGui::Separator();
+  if (ImGui::MenuItem(ICON_FA_PALETTE "  Material")) {
+    // Saved at once, so a model or object can reference it before "Save All".
+    AssetManager& assetManager = AssetManager::instance();
+    const Path& folder = getCurrentFolderPath();
+    const SPtr<MaterialAsset> material =
+        assetManager.createAsset<MaterialAsset>(
+            assetManager.makeUniqueAssetName(folder, "M_New"), folder).lock();
+    if (material && assetManager.saveAsset(material)) {
+      onAssetCreated(material);
+    }
+    else {
+      CH_LOG_ERROR(ContentAssetUILog, "Failed to create a material.");
+      refreshAssets();
+    }
+  }
+  if (ImGui::MenuItem(ICON_FA_FILL_DRIP "  Material Instance")) {
+    const SPtr<IAsset> instance = createMaterialInstance(nullptr);
+    onAssetCreated(instance);
+    if (instance) {
+      AssetInspectorUI::open(instance);
+    }
+  }
+  if (ImGui::MenuItem(ICON_FA_FILE_CODE "  Script")) {
+    onAssetCreated(createScript());
+  }
+  if (ImGui::MenuItem(ICON_FA_PROJECT_DIAGRAM "  Animation Graph")) {
+    onAssetCreated(createAnimationGraph());
+  }
+  if (ImGui::MenuItem(ICON_FA_TH "  Sprite Atlas")) {
+    const SPtr<IAsset> atlas = createSpriteAtlas(nullptr);
+    onAssetCreated(atlas);
+    if (atlas) {
+      AssetInspectorUI::open(atlas);
+    }
+  }
+  if (ImGui::MenuItem(ICON_FA_PAINT_BRUSH "  Sprite Material")) {
+    // Saved at once, so a sprite can take it before anything is edited; the shader is
+    // picked in the Asset Inspector.
+    AssetManager& assetManager = AssetManager::instance();
+    const Path& folder = getCurrentFolderPath();
+    const SPtr<SpriteMaterialAsset> material =
+        assetManager.createAsset<SpriteMaterialAsset>(
+            assetManager.makeUniqueAssetName(folder, "SM_New"), folder).lock();
+    if (material && assetManager.saveAsset(material)) {
+      onAssetCreated(material);
+      AssetInspectorUI::open(material);
+    }
+    else {
+      CH_LOG_ERROR(ContentAssetUILog, "Failed to create a sprite material.");
+      refreshAssets();
+    }
+  }
 }
 } // namespace chEngineSDK
