@@ -14,37 +14,21 @@
 
 struct ImGuiInputTextCallbackData;
 struct ImVec2;
+struct ImVec4;
 
 namespace chEngineSDK {
 
 class ConsoleCommand;
 
 /**
- * Editor window that shows the engine log, filtered by verbosity, category and text.
- * The last entries are kept in a ring buffer and only the visible rows are drawn, so
- * the cost per frame does not grow with the size of the log. With the console built in, a
- * command line under the log runs console commands and settings.
+ * Editor window that shows the engine log, filtered by verbosity, category and text, with a
+ * count per verbosity. The last entries are kept in a ring buffer and only the visible rows
+ * are drawn, so the cost per frame does not grow with the size of the log. Repeated messages
+ * can be collapsed into one row. With the console built in, a command line under the log runs
+ * console commands and settings.
  */
 class OutputLogUI
 {
- public:
-  struct LogFilter
-  {
-    bool showDebug = true;
-    bool showInfo = true;
-    bool showWarning = true;
-    bool showError = true;
-    bool showFatal = true;
-    bool showTrace = true;
-
-    Set<String> enabledCategories;
-
-    String searchText;
-
-    NODISCARD bool
-    passesFilter(const LogBufferEntry& entry) const;
-  };
-
  public:
   OutputLogUI();
   ~OutputLogUI();
@@ -61,15 +45,6 @@ class OutputLogUI
   void
   clearLog();
 
-  void
-  setMaxLogEntries(uint32 maxEntries);
-
-  FORCEINLINE void
-  setAutoScroll(bool autoScroll) noexcept
-  {
-    m_autoScroll = autoScroll;
-  }
-
   FORCEINLINE void
   setVisible(bool visible) noexcept
   {
@@ -82,13 +57,17 @@ class OutputLogUI
     return m_isVisible;
   }
 
-  /**
-   * Rebuilds the category list from the kept entries and enables all of them.
-   */
-  void
-  updateAvailableCategories();
-
  private:
+  // One row of the table; with collapsing on, the first entry of a group and its size.
+  struct LogRow
+  {
+    uint64 sequence;
+    uint32 count;
+  };
+
+  void
+  setMaxLogEntries(uint32 maxEntries);
+
   /**
    * Moves the queued entries into the log. Main thread only.
    */
@@ -101,29 +80,81 @@ class OutputLogUI
   void
   pushEntry(SPtr<const LogBufferEntry> entry);
 
+  void
+  countEntry(const LogBufferEntry& entry, bool bAdded);
+
   /**
    * Entry with the given sequence number. It must still be in the ring buffer.
    */
   NODISCARD const LogBufferEntry&
   getEntry(uint64 sequence) const;
 
-  void
-  rebuildFilteredEntries();
+  NODISCARD bool
+  passesFilter(const LogBufferEntry& entry) const;
 
   /**
-   * Drops the filtered entries and the selection that left the ring buffer.
+   * Adds the entry as a row, or to the row of its group when collapsing.
+   */
+  void
+  addRow(uint64 sequence);
+
+  void
+  rebuildRows();
+
+  /**
+   * Drops the rows and the selection that left the ring buffer.
    */
   void
   dropRemovedEntries();
 
   void
-  renderFilterControls();
+  handleShortcuts();
+
+  void
+  renderToolbar();
+
+  /**
+   * A toggle for the verbosities in levelBits, showing how many kept entries have them.
+   */
+  void
+  renderLevelButton(const ANSICHAR* icon,
+                    uint32 levelBits,
+                    uint32 count,
+                    const ImVec4& color,
+                    const ANSICHAR* tooltip);
+
+  void
+  renderCategoryFilter();
+
+  void
+  renderSettings();
+
+  void
+  setCategoryHidden(const String& category, bool bHidden);
+
+  /**
+   * Rebuilds the rows on the next render and goes to the last one.
+   */
+  void
+  onFilterChanged();
+
+  void
+  saveFilters() const;
 
   void
   renderLogEntries();
 
   void
-  renderLogEntryRow(uint64 sequence);
+  renderLogEntryRow(const LogRow& row);
+
+  void
+  renderRowContextMenu(const LogBufferEntry& entry);
+
+  /**
+   * A button over the bottom of the table while new rows arrived out of view.
+   */
+  void
+  renderJumpToLatest(const ImVec2& tableMin, const ImVec2& tableMax);
 
   void
   renderSelectedEntry();
@@ -147,28 +178,44 @@ class OutputLogUI
 
  private:
   static constexpr uint64 NO_SELECTION = ~0ull;
+  // One per LogVerbosity value, NoLogging to Debug.
+  static constexpr SIZE_T LEVEL_COUNT = 6;
 
   bool m_isVisible = true;
-  bool m_autoScroll = true;
-  uint32 m_maxLogEntries = 1000;
+  uint32 m_maxLogEntries = 0;
 
-  // Ring buffer. Every entry gets a sequence number that never changes, so the
-  // filtered list stays valid when the oldest entries are replaced.
+  // Ring buffer. Every entry gets a sequence number that never changes, so the rows stay
+  // valid when the oldest entries are replaced.
   Vector<SPtr<const LogBufferEntry>> m_entries;
   uint32 m_oldestIndex = 0;
   uint64 m_oldestSequence = 0;
   uint64 m_nextSequence = 0;
 
-  // Sequence numbers of the entries that pass the filter, oldest first.
-  Vector<uint64> m_filteredSequences;
+  // Kept entries per verbosity and per category, updated as entries come and go.
+  Array<uint32, LEVEL_COUNT> m_levelCounts{};
+  Map<String, uint32> m_categoryCounts;
+
+  // Rows of the entries that pass the filter, oldest first.
+  Vector<LogRow> m_rows;
+  // Row of each group of equal messages, by their hash, while collapsing.
+  UnorderedMap<uint64, uint32> m_groupRows;
   uint64 m_selectedSequence = NO_SELECTION;
 
-  Set<String> m_availableCategories;
-  LogFilter m_filter;
+  // Bit per LogVerbosity value.
+  uint32 m_levelMask = 0;
+  // Hidden rather than shown, so categories that log for the first time show.
+  Set<String> m_hiddenCategories;
+  bool m_bCollapse = false;
   ANSICHAR m_searchBuffer[256] = {0};
+  ANSICHAR m_categorySearch[64] = {0};
+  bool m_bFocusSearch = false;
 
-  bool m_needsScrollToBottom = false;
   bool m_needsFilterUpdate = true;
+  // Jumps to the last row once, also when the view was not following it.
+  bool m_needsScrollToBottom = true;
+  bool m_bAtBottom = true;
+  bool m_bRowsAdded = false;
+  uint32 m_unseenRows = 0;
 
   // Logs can come from any thread, so they wait here until the main thread renders.
   Mutex m_pendingMutex;
