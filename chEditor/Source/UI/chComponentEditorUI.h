@@ -24,18 +24,18 @@ using ComponentSectionFunction = void (*)(Component& component);
 
 /**
  * Exists so components of plugins, which cannot draw UI, show in the Object Inspector: each
- * type with a ComponentEditorRegister description gets a section with Enabled, Remove and a
- * row per property or action, and Add Component lists every described type. Every edit is
- * an undo step; actions are not.
+ * type with a ComponentEditorRegister description gets a section with a row per property or
+ * action, under the header every component shares. Every edit is an undo step; actions are
+ * not.
  */
 class ComponentEditorUI
 {
  public:
-  static void
-  renderComponents(GameObject& gameObject);
-
-  static void
-  renderAddComponent(GameObject& gameObject);
+  /**
+   * Draws the section of a described component. False when its type has no description.
+   */
+  static bool
+  renderComponent(Component& component);
 
   /**
    * Gives a described type more rows, drawn by the editor. Replaces an earlier one.

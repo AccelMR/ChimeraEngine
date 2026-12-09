@@ -721,3 +721,57 @@ TEST_CASE("chCore - Scene reparent and duplicate", "[Scene]")
     REQUIRE(scene.getRootGameObjects()[1] == last);
   }
 }
+
+#if USING(CH_EDITOR)
+TEST_CASE("chCore - Component replace and move", "[Scene]")
+{
+  Scene scene("Test", chEngineSDK::UUID::createRandom());
+  const SPtr<GameObject> gameObject = scene.createGameObject("Lamp");
+  PointLightComponent& light = gameObject->addComponent<PointLightComponent>();
+  light.setRange(42.0f);
+  DirectionalLightComponent& sun = gameObject->addComponent<DirectionalLightComponent>();
+  REQUIRE(scene.getLightCount() == 2);
+
+  SECTION("A replacement takes the place, type and enabled state")
+  {
+    light.setEnabled(false);
+    REQUIRE(scene.getLightCount() == 1);
+    MemoryDataStream stream;
+    light.serialize(stream);
+    UniquePtr<Component> copy = ComponentRegister::create(light.getTypeId());
+    stream.seek(0);
+    REQUIRE(copy->deserialize(stream));
+    Component& replaced = gameObject->replaceComponent(light, std::move(copy));
+
+    REQUIRE(gameObject->getComponents().size() == 2);
+    REQUIRE(gameObject->getComponents()[0].get() == &replaced);
+    REQUIRE(replaced.getOwner() == gameObject.get());
+    REQUIRE(replaced.getTypeId() == TypeTraits<PointLightComponent>::getTypeId());
+    REQUIRE_FALSE(replaced.isEnabled());
+    REQUIRE(scene.getLightCount() == 1);
+    REQUIRE(static_cast<PointLightComponent&>(replaced).getRange() == 42.0f);
+
+    replaced.setEnabled(true);
+    REQUIRE(scene.getLightCount() == 2);
+  }
+
+  SECTION("A default replacement registers in place of the old one")
+  {
+    Component& replaced = gameObject->replaceComponent(
+        light, ComponentRegister::create(TypeTraits<PointLightComponent>::getTypeId()));
+    REQUIRE(replaced.isRegistered());
+    REQUIRE(scene.getLightCount() == 2);
+    REQUIRE(static_cast<PointLightComponent&>(replaced).getRange() != 42.0f);
+  }
+
+  SECTION("Moving changes only the order")
+  {
+    gameObject->moveComponent(sun, 0);
+    REQUIRE(gameObject->getComponents()[0].get() == &sun);
+    REQUIRE(gameObject->getComponents()[1].get() == &light);
+    gameObject->moveComponent(sun, 99);
+    REQUIRE(gameObject->getComponents()[1].get() == &sun);
+    REQUIRE(scene.getLightCount() == 2);
+  }
+}
+#endif // USING(CH_EDITOR)

@@ -9,12 +9,12 @@
 #include "chPropertyWidgetsUI.h"
 
 #include "chAssetDragDrop.h"
-#include "chAssetManager.h"
 #include "chAudioClipAsset.h"
 #include "chEditorScene.h"
 #include "chEditorSelection.h"
 #include "chFontAsset.h"
 #include "chGameObject.h"
+#include "chInspectorWidgetsUI.h"
 #include "chMath.h"
 #include "chPrefabAsset.h"
 #include "chScene.h"
@@ -120,8 +120,7 @@ renderVectorRow(const PropertyWidgetDesc& desc, ScriptPropertyValue& value)
  * button to clear it.
  */
 bool
-renderObjectRow(const PropertyWidgetDesc& desc, ScriptPropertyValue& value,
-                const GameObject& owner)
+renderObjectRow(ScriptPropertyValue& value, const GameObject& owner)
 {
   const Scene* scene = owner.getScene();
   const SPtr<GameObject> target =
@@ -170,8 +169,6 @@ renderObjectRow(const PropertyWidgetDesc& desc, ScriptPropertyValue& value,
     }
     ImGui::SetItemTooltip("Clear");
   }
-  ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
-  ImGui::TextUnformatted(desc.label);
   return bChanged;
 }
 
@@ -183,90 +180,47 @@ struct AssetRowKind {
   const ANSICHAR* noneText;
   const ANSICHAR* missingText;
   const ANSICHAR* tooltip;
-  const ANSICHAR* emptyListText;
 };
 
 /*
- * The asset dropped on the last item when it has the kind's type; null otherwise.
- */
-SPtr<IAsset>
-acceptAssetOfType(const UUID& typeId)
-{
-  if (typeId == AssetTypeTraits<PrefabAsset>::getTypeId()) {
-    return AssetDragDrop::acceptPrefab();
-  }
-  if (typeId == AssetTypeTraits<TextureAsset>::getTypeId()) {
-    return AssetDragDrop::acceptTexture();
-  }
-  if (typeId == AssetTypeTraits<SpriteAtlasAsset>::getTypeId()) {
-    return AssetDragDrop::acceptSpriteAtlas();
-  }
-  // Scenes are dragged as any asset.
-  const SPtr<IAsset> dropped = AssetDragDrop::acceptAnyAsset();
-  return dropped && dropped->getAssetTypeId() == typeId ? dropped : nullptr;
-}
-
-/*
- * A button with the asset's name that lists every asset of the kind when clicked and takes
- * those dragged from the Content Browser, and a button to clear it.
+ * The kind of an asset property; false for types that are not assets.
  */
 bool
-renderAssetRow(const PropertyWidgetDesc& desc, ScriptPropertyValue& value,
-               const AssetRowKind& kind)
+getAssetRowKind(ScriptPropertyType type, AssetRowKind& outKind)
 {
-  const SPtr<IAsset> asset =
-      value.object.isNull() ? nullptr : AssetManager::instance().getAsset(value.object);
-  const ANSICHAR* assetName = kind.noneText;
-  if (asset) {
-    assetName = asset->getName();
+  switch (type) {
+  case ScriptPropertyType::Prefab:
+    outKind = {AssetTypeTraits<PrefabAsset>::getTypeId(), "None", "Missing prefab",
+               nullptr};
+    return true;
+  case ScriptPropertyType::Scene:
+    outKind = {AssetTypeTraits<SceneAsset>::getTypeId(), "None", "Missing scene",
+               "Scenes picked here go into packages."};
+    return true;
+  case ScriptPropertyType::Texture:
+    outKind = {AssetTypeTraits<TextureAsset>::getTypeId(), "None", "Missing texture",
+               "Textures picked here go into packages."};
+    return true;
+  case ScriptPropertyType::Font:
+    outKind = {AssetTypeTraits<FontAsset>::getTypeId(), "Default font", "Missing font",
+               "Without one the engine's font is used."};
+    return true;
+  case ScriptPropertyType::SpriteAtlas:
+    outKind = {AssetTypeTraits<SpriteAtlasAsset>::getTypeId(), "None",
+               "Missing sprite atlas", "Atlases picked here go into packages."};
+    return true;
+  case ScriptPropertyType::AudioClip:
+    outKind = {AssetTypeTraits<AudioClipAsset>::getTypeId(), "None", "Missing audio clip",
+               "Clips picked here load with the scene and go into packages."};
+    return true;
+  case ScriptPropertyType::SpriteMaterial:
+    outKind = {AssetTypeTraits<SpriteMaterialAsset>::getTypeId(), "None",
+               "Missing sprite material",
+               "Materials picked here load with the scene and go into packages."};
+    return true;
+  default:
+    return false;
   }
-  else if (!value.object.isNull()) {
-    assetName = kind.missingText;
-  }
-
-  bool bChanged = false;
-  const float clearWidth = value.object.isNull() ? 0.0f : ImGui::GetFrameHeight();
-  const float width = ImGui::CalcItemWidth() - clearWidth;
-  if (ImGui::Button(assetName, ImVec2(width > 1.0f ? width : 1.0f, 0.0f))) {
-    ImGui::OpenPopup("##assets");
-  }
-  ImGui::SetItemTooltip("%s\n%s", assetName, kind.tooltip);
-  if (ImGui::BeginDragDropTarget()) {
-    if (const SPtr<IAsset> dropped = acceptAssetOfType(kind.typeId)) {
-      value.object = dropped->getUUID();
-      bChanged = true;
-    }
-    ImGui::EndDragDropTarget();
-  }
-  if (ImGui::BeginPopup("##assets")) {
-    // Only while the list is open, so walking every asset costs nothing on other frames.
-    Vector<SPtr<IAsset>> assets;
-    AssetManager::instance().getAssetsOfType(kind.typeId, assets);
-    if (assets.empty()) {
-      ImGui::TextDisabled("%s", kind.emptyListText);
-    }
-    for (const SPtr<IAsset>& listed : assets) {
-      ImGui::PushID(listed.get());
-      if (ImGui::Selectable(listed->getName(), listed->getUUID() == value.object)) {
-        value.object = listed->getUUID();
-        bChanged = true;
-      }
-      ImGui::SetItemTooltip("%s", listed->getAssetPath());
-      ImGui::PopID();
-    }
-    ImGui::EndPopup();
-  }
-  if (!value.object.isNull()) {
-    ImGui::SameLine(0.0f, 0.0f);
-    if (ImGui::Button(ICON_FA_TIMES, ImVec2(clearWidth, 0.0f))) {
-      value.object = UUID::null();
-      bChanged = true;
-    }
-    ImGui::SetItemTooltip("Clear");
-  }
-  ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
-  ImGui::TextUnformatted(desc.label);
-  return bChanged;
 }
 
 /*
@@ -388,67 +342,7 @@ renderValue(const PropertyWidgetDesc& desc, ScriptPropertyValue& value,
     return false;
   }
   case ScriptPropertyType::GameObject:
-    return renderObjectRow(desc, value, owner);
-  case ScriptPropertyType::Prefab:
-    return renderAssetRow(desc, value,
-                          {.typeId = AssetTypeTraits<PrefabAsset>::getTypeId(),
-                           .noneText = "None (drop a prefab)",
-                           .missingText = "Missing prefab",
-                           .tooltip = "Click to pick a prefab, or drop one from the Content "
-                                      "Browser",
-                           .emptyListText = "The project has no prefabs"});
-  case ScriptPropertyType::Scene:
-    return renderAssetRow(desc, value,
-                          {.typeId = AssetTypeTraits<SceneAsset>::getTypeId(),
-                           .noneText = "None (drop a scene)",
-                           .missingText = "Missing scene",
-                           .tooltip = "Click to pick a scene, or drop one from the Content "
-                                      "Browser. Scenes picked here go into packages.",
-                           .emptyListText = "The project has no scenes"});
-  case ScriptPropertyType::Texture:
-    return renderAssetRow(desc, value,
-                          {.typeId = AssetTypeTraits<TextureAsset>::getTypeId(),
-                           .noneText = "None (drop a texture)",
-                           .missingText = "Missing texture",
-                           .tooltip = "Click to pick a texture, or drop one from the "
-                                      "Content Browser. Textures picked here go into "
-                                      "packages.",
-                           .emptyListText = "The project has no textures"});
-  case ScriptPropertyType::Font:
-    return renderAssetRow(desc, value,
-                          {.typeId = AssetTypeTraits<FontAsset>::getTypeId(),
-                           .noneText = "Default font (drop a font)",
-                           .missingText = "Missing font",
-                           .tooltip = "Click to pick a font, or drop one from the Content "
-                                      "Browser. Without one the engine's font is used.",
-                           .emptyListText = "The project has no fonts"});
-  case ScriptPropertyType::SpriteAtlas:
-    return renderAssetRow(desc, value,
-                          {.typeId = AssetTypeTraits<SpriteAtlasAsset>::getTypeId(),
-                           .noneText = "None (drop a sprite atlas)",
-                           .missingText = "Missing sprite atlas",
-                           .tooltip = "Click to pick a sprite atlas, or drop one from the "
-                                      "Content Browser. Atlases picked here go into "
-                                      "packages.",
-                           .emptyListText = "The project has no sprite atlases"});
-  case ScriptPropertyType::AudioClip:
-    return renderAssetRow(desc, value,
-                          {.typeId = AssetTypeTraits<AudioClipAsset>::getTypeId(),
-                           .noneText = "None (drop an audio clip)",
-                           .missingText = "Missing audio clip",
-                           .tooltip = "Click to pick an audio clip, or drop one from the "
-                                      "Content Browser. Clips picked here load with the "
-                                      "scene and go into packages.",
-                           .emptyListText = "The project has no audio clips"});
-  case ScriptPropertyType::SpriteMaterial:
-    return renderAssetRow(desc, value,
-                          {.typeId = AssetTypeTraits<SpriteMaterialAsset>::getTypeId(),
-                           .noneText = "None (drop a sprite material)",
-                           .missingText = "Missing sprite material",
-                           .tooltip = "Click to pick a sprite material, or drop one from "
-                                      "the Content Browser. Materials picked here load with "
-                                      "the scene and go into packages.",
-                           .emptyListText = "The project has no sprite materials"});
+    return renderObjectRow(value, owner);
   default:
     return renderVectorRow(desc, value);
   }
@@ -461,7 +355,27 @@ bool
 PropertyWidgetsUI::render(const PropertyWidgetDesc& desc, ScriptPropertyValue& value,
                           const GameObject& owner)
 {
-  return renderValue(desc, value, owner);
+  AssetRowKind kind;
+  if (getAssetRowKind(value.type, kind)) {
+    const AssetSlotDesc slot{.label = desc.label,
+                             .typeIds = Span<const UUID>(&kind.typeId, 1),
+                             .noneText = kind.noneText,
+                             .missingText = kind.missingText,
+                             .tooltip = desc.tooltip ? desc.tooltip : kind.tooltip,
+                             .trailingWidth = desc.trailingWidth};
+    return InspectorWidgetsUI::assetSlot(slot, value.object);
+  }
+
+  ImGui::PushID(desc.label);
+  InspectorWidgetsUI::label(desc.label, desc.tooltip);
+  if (desc.trailingWidth > 0.0f) {
+    ImGui::SetNextItemWidth(-desc.trailingWidth);
+  }
+  PropertyWidgetDesc valueDesc = desc;
+  valueDesc.label = "##value";
+  const bool bChanged = renderValue(valueDesc, value, owner);
+  ImGui::PopID();
+  return bChanged;
 }
 
 } // namespace chEngineSDK

@@ -11,6 +11,8 @@
 
 #include "chPrerequisitesCore.h"
 
+#include "chUUID.h"
+
 namespace chEngineSDK {
 class AnimationClipAsset;
 class AnimationGraphAsset;
@@ -43,6 +45,14 @@ class AssetDragDrop
    */
   NODISCARD static SPtr<IAsset>
   acceptAnyAsset();
+
+  /**
+   * Call between BeginDragDropTarget and EndDragDropTarget. The asset dropped this frame,
+   * loaded, when its type is one of typeIds; null otherwise (the target does not highlight
+   * for other types).
+   */
+  NODISCARD static SPtr<IAsset>
+  acceptAssetOfTypes(Span<const UUID> typeIds);
 
   /**
    * The asset dragged now, whatever its type, without accepting the drop: for targets that

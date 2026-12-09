@@ -12,41 +12,45 @@
 
 #include "chAnimationClipAsset.h"
 #include "chAnimationGraphAsset.h"
+#include "chAnimationGraphEditorUI.h"
 #include "chAnimationTimelineUI.h"
 #include "chAnimatorComponent.h"
 #include "chAssetDragDrop.h"
-#include "chCameraComponent.h"
-#include "chComponentEditorUI.h"
-#include "chCameraPreviewUI.h"
-#include "chEditorScene.h"
 #include "chAssetManager.h"
-#include "chAnimationGraphEditorUI.h"
+#include "chCameraComponent.h"
+#include "chCameraPreviewUI.h"
+#include "chComponentEditorUI.h"
+#include "chComponentSectionUI.h"
+#include "chEditorScene.h"
 #include "chEditorSelection.h"
 #include "chGameObject.h"
 #include "chITexture.h"
 #include "chImGuiRenderer.h"
+#include "chInspectorWidgetsUI.h"
 #include "chLightComponent.h"
+#include "chMaterialAsset.h"
 #include "chMaterialEditorUI.h"
+#include "chMaterialInstanceAsset.h"
 #include "chMaterialInterfaceAsset.h"
 #include "chModel.h"
+#include "chModelAsset.h"
 #include "chModelComponent.h"
 #include "chPrefabAsset.h"
 #include "chPropertyWidgetsUI.h"
 #include "chQuaternion.h"
 #include "chRotator.h"
 #include "chScene.h"
+#include "chScriptAsset.h"
+#include "chScriptComponent.h"
+#include "chScriptPropertiesUI.h"
 #include "chShapeComponent.h"
-#include "chAssetInspectorUI.h"
+#include "chSkeletonAsset.h"
+#include "chSkyLightComponent.h"
 #include "chSpriteAnimatorComponent.h"
 #include "chSpriteAtlasAsset.h"
 #include "chSpriteAtlasEditorUI.h"
 #include "chSpriteComponent.h"
 #include "chSpriteMaterialAsset.h"
-#include "chSkeletonAsset.h"
-#include "chScriptAsset.h"
-#include "chScriptComponent.h"
-#include "chScriptPropertiesUI.h"
-#include "chSkyLightComponent.h"
 #include "chStringUtils.h"
 #include "chTextureAsset.h"
 #include "chUIHelpers.h"
@@ -71,6 +75,8 @@ constexpr ImVec4 kAxisHoverColors[3] = {ImVec4(0.90f, 0.30f, 0.30f, 1.0f),
                                         ImVec4(0.30f, 0.50f, 0.95f, 1.0f)};
 constexpr const ANSICHAR* kAxisLabels[3] = {"X", "Y", "Z"};
 constexpr const ANSICHAR* kAxisFieldIds[3] = {"##X", "##Y", "##Z"};
+constexpr ImVec4 kGoodColor(0.4f, 0.85f, 0.4f, 1.0f);
+constexpr ImVec4 kBadColor(0.95f, 0.4f, 0.4f, 1.0f);
 
 /*
  * One row with the label, then a colored axis button and a drag field per component.
@@ -86,9 +92,7 @@ renderAxisRow(const ANSICHAR* label,
               const ANSICHAR* const (&tooltips)[3])
 {
   ImGui::PushID(label);
-  ImGui::AlignTextToFramePadding();
-  ImGui::TextUnformatted(label);
-  ImGui::SameLine(ImGui::GetFontSize() * 6.5f);
+  InspectorWidgetsUI::label(label);
 
   const float buttonSize = ImGui::GetFrameHeight();
   const float spacing = ImGui::GetStyle().ItemInnerSpacing.x;
@@ -118,6 +122,66 @@ renderAxisRow(const ANSICHAR* label,
   ImGui::PopID();
   return bChanged;
 }
+
+Span<const UUID>
+getMaterialTypes()
+{
+  static const Array<UUID, 2> types = {AssetTypeTraits<MaterialAsset>::getTypeId(),
+                                       AssetTypeTraits<MaterialInstanceAsset>::getTypeId()};
+  return types;
+}
+
+template<typename AssetType>
+Span<const UUID>
+getAssetTypes()
+{
+  static const UUID type = AssetTypeTraits<AssetType>::getTypeId();
+  return Span<const UUID>(&type, 1);
+}
+
+template<typename AssetType>
+SPtr<AssetType>
+loadAs(const UUID& assetId)
+{
+  const SPtr<IAsset> asset = InspectorWidgetsUI::loadAsset(assetId);
+  return asset && asset->isTypeOf<AssetType>() ? std::static_pointer_cast<AssetType>(asset)
+                                               : nullptr;
+}
+
+UUID
+getAssetId(const SPtr<IAsset>& asset, const UUID& fallback)
+{
+  return asset ? asset->getUUID() : fallback;
+}
+
+/*
+ * The material's values under a closed node: they belong to the shared asset, so they are
+ * one click away instead of filling the section.
+ */
+void
+renderMaterialValues(const SPtr<MaterialInterfaceAsset>& material)
+{
+  if (!material) {
+    return;
+  }
+  const bool bOpen = ImGui::TreeNodeEx("##materialValues", ImGuiTreeNodeFlags_None,
+                                       ICON_FA_PALETTE "  %s values", material->getName());
+  ImGui::SetItemTooltip("The material is shared: every object using it changes");
+  if (bOpen) {
+    MaterialEditorUI::render(material);
+    ImGui::TreePop();
+  }
+}
+
+/*
+ * A label in the column and a text after it, for values that are only shown.
+ */
+void
+renderInfoRow(const ANSICHAR* label, const ANSICHAR* text)
+{
+  InspectorWidgetsUI::label(label);
+  ImGui::TextUnformatted(text);
+}
 } // namespace
 
 /*
@@ -144,67 +208,87 @@ InspectorUI::renderInspectorUI()
     ImGui::End();
     return;
   }
-  // Only the active object is edited here; the others move with it through the gizmo.
-  const SIZE_T selectedCount = EditorSelection::getSelection().size();
-  if (selectedCount > 1) {
-    ImGui::TextDisabled(ICON_FA_LAYER_GROUP "  %u objects selected, showing the last one",
-                        static_cast<uint32>(selectedCount));
-  }
 
   // What an instance holds comes from its prefab and is not saved with the scene, so it is
   // shown but cannot be edited; only the instance's own name and transform can.
   GameObject* instance = selected->getOutermostPrefabInstance();
-  ImGui::BeginDisabled(instance && instance != selected.get());
-  renderName(*selected);
-  ImGui::EndDisabled();
+  const bool bOwnTransform = !instance || instance == selected.get();
+  renderObjectHeader(*selected, instance == nullptr);
   if (instance) {
     renderPrefabInstance(*selected, *instance);
   }
   ImGui::Separator();
-  ImGui::BeginDisabled(instance && instance != selected.get());
-  renderTransform(*selected);
+
+  ImGui::BeginDisabled(!bOwnTransform);
+  if (passesFilter("Transform")) {
+    renderTransform(*selected);
+  }
   ImGui::EndDisabled();
 
   ImGui::BeginDisabled(instance != nullptr);
-  if (ModelComponent* modelComponent = selected->getComponent<ModelComponent>()) {
-    renderModelComponent(*modelComponent);
+  const Vector<UniquePtr<Component>>& components = selected->getComponents();
+  // Removing, moving or replacing waits for applyPending, so the list does not change here.
+  for (const UniquePtr<Component>& component : components) {
+    renderComponent(*component);
   }
-  if (AnimatorComponent* animator = selected->getComponent<AnimatorComponent>()) {
-    if (renderAnimatorComponent(*animator)) {
-      EditorScene::recordChange(*selected, "Remove Animator");
-      selected->removeComponent(*animator);
-    }
-  }
-  if (ShapeComponent* shapeComponent = selected->getComponent<ShapeComponent>()) {
-    renderShapeComponent(*shapeComponent);
-  }
-  if (SpriteComponent* spriteComponent = selected->getComponent<SpriteComponent>()) {
-    renderSpriteComponent(*spriteComponent);
-    SpriteAnimatorComponent* spriteAnimator =
-        selected->getComponent<SpriteAnimatorComponent>();
-    if (spriteAnimator) {
-      if (renderSpriteAnimatorComponent(*spriteAnimator)) {
-        EditorScene::recordChange(*selected, "Remove Sprite Animator");
-        selected->removeComponent(*spriteAnimator);
-      }
-    }
-    else if (ImGui::Button(ICON_FA_PLUS "  Add Sprite Animator", ImVec2(-FLT_MIN, 0.0f))) {
-      EditorScene::recordChange(*selected, "Add Sprite Animator");
-      selected->addComponent<SpriteAnimatorComponent>().setAtlas(spriteComponent->getAtlas());
-    }
-  }
-  renderLightComponent(*selected);
-  if (SkyLightComponent* skyLight = selected->getComponent<SkyLightComponent>()) {
-    renderSkyLightComponent(*skyLight);
-  }
-  if (CameraComponent* camera = selected->getComponent<CameraComponent>()) {
-    renderCameraComponent(*camera);
-  }
-  renderScriptComponents(*selected);
-  ComponentEditorUI::renderComponents(*selected);
-  ComponentEditorUI::renderAddComponent(*selected);
   ImGui::EndDisabled();
+  if (!instance) {
+    ComponentSectionUI::applyPending(*selected);
+  }
   ImGui::End();
+}
+
+/*
+ */
+void
+InspectorUI::renderObjectHeader(GameObject& gameObject, bool bEditable)
+{
+  if (m_headerOwner != &gameObject) {
+    m_headerOwner = &gameObject;
+    StringUtils::copyToBuffer(m_uuidText, gameObject.getUUID().toString());
+  }
+
+  const ImGuiStyle& style = ImGui::GetStyle();
+  const ANSICHAR* addText = ICON_FA_PLUS "  Add Component";
+  const float addWidth = ImGui::CalcTextSize(addText).x + style.FramePadding.x * 2.0f;
+  const float nameWidth =
+      Math::max(ImGui::GetContentRegionAvail().x - addWidth - style.ItemSpacing.x, 1.0f);
+
+  // An object inside an instance cannot be renamed; the instance root can.
+  GameObject* instance = gameObject.getOutermostPrefabInstance();
+  ImGui::BeginDisabled(instance && instance != &gameObject);
+  renderName(gameObject, nameWidth);
+  ImGui::EndDisabled();
+  ImGui::SameLine();
+  ImGui::BeginDisabled(!bEditable);
+  ComponentSectionUI::renderAddButton(gameObject, addWidth);
+  ImGui::EndDisabled();
+
+  // Only the active object is edited here; the others move with it through the gizmo.
+  const SIZE_T selectedCount = EditorSelection::getSelection().size();
+  if (selectedCount > 1) {
+    ImGui::TextDisabled(ICON_FA_LAYER_GROUP "  %u selected, showing the last one",
+                        static_cast<uint32>(selectedCount));
+    ImGui::SameLine();
+  }
+  const Scene* scene = gameObject.getScene();
+  if (scene && scene->getLevels().size() > 1) {
+    if (const SceneLevel* level = scene->findLevelById(gameObject.getLevel())) {
+      ImGui::TextDisabled(ICON_FA_LAYER_GROUP "  %s", level->name.c_str());
+      ImGui::SetItemTooltip("The level the object belongs to");
+      ImGui::SameLine();
+    }
+  }
+  // The start of the id is enough to tell objects apart; the whole one is copied.
+  ImGui::TextDisabled(ICON_FA_FINGERPRINT "  %.8s", m_uuidText);
+  ImGui::SetItemTooltip("%s\nClick to copy the id", m_uuidText);
+  if (ImGui::IsItemClicked()) {
+    ImGui::SetClipboardText(m_uuidText);
+  }
+
+  ImGui::SetNextItemWidth(-FLT_MIN);
+  ImGui::InputTextWithHint("##filter", ICON_FA_FILTER "  Filter components", m_filter,
+                           sizeof(m_filter), ImGuiInputTextFlags_EscapeClearsAll);
 }
 
 /*
@@ -212,13 +296,13 @@ InspectorUI::renderInspectorUI()
  * and the Scene Graph does not change on every key.
  */
 void
-InspectorUI::renderName(GameObject& gameObject)
+InspectorUI::renderName(GameObject& gameObject, float width)
 {
   if (m_nameOwner != &gameObject || !m_bEditingName) {
     m_nameOwner = &gameObject;
     StringUtils::copyToBuffer(m_nameBuffer, gameObject.getName());
   }
-  ImGui::SetNextItemWidth(-FLT_MIN);
+  ImGui::SetNextItemWidth(width);
   ImGui::InputText("##Name", m_nameBuffer, sizeof(m_nameBuffer));
   m_bEditingName = ImGui::IsItemActive();
   if (ImGui::IsItemDeactivatedAfterEdit()) {
@@ -228,6 +312,80 @@ InspectorUI::renderName(GameObject& gameObject)
       gameObject.setName(String(name));
     }
   }
+}
+
+/*
+ */
+bool
+InspectorUI::passesFilter(const ANSICHAR* name) const
+{
+  return m_filter[0] == '\0' || StringUtils::containsIgnoreCase(name, StringView(m_filter));
+}
+
+/*
+ * Engine types have a hand-written body; described types (plugins, text, audio, post
+ * process) draw their entries; anything else only gets the header, so it can still be
+ * disabled, removed or moved.
+ */
+void
+InspectorUI::renderComponent(Component& component)
+{
+  const UUID& typeId = component.getTypeId();
+  const ComponentTypeInfo info = ComponentSectionUI::getTypeInfo(typeId);
+  const ANSICHAR* name = info.name;
+  if (typeId == TypeTraits<ScriptComponent>::getTypeId()) {
+    // A script section is named after its script, which is what the user looks for.
+    const SPtr<ScriptAsset>& script = static_cast<ScriptComponent&>(component).getScript();
+    if (script) {
+      name = script->getName();
+    }
+    if (!passesFilter(name) && !passesFilter(info.name)) {
+      return;
+    }
+  }
+  else if (!passesFilter(name)) {
+    return;
+  }
+
+  if (ComponentEditorUI::renderComponent(component)) {
+    return;
+  }
+  if (!ComponentSectionUI::begin(component, info.icon, name)) {
+    return;
+  }
+  if (typeId == TypeTraits<ModelComponent>::getTypeId()) {
+    renderModelComponent(static_cast<ModelComponent&>(component));
+  }
+  else if (typeId == TypeTraits<AnimatorComponent>::getTypeId()) {
+    renderAnimatorComponent(static_cast<AnimatorComponent&>(component));
+  }
+  else if (typeId == TypeTraits<ShapeComponent>::getTypeId()) {
+    renderShapeComponent(static_cast<ShapeComponent&>(component));
+  }
+  else if (typeId == TypeTraits<SpriteComponent>::getTypeId()) {
+    renderSpriteComponent(static_cast<SpriteComponent&>(component));
+  }
+  else if (typeId == TypeTraits<SpriteAnimatorComponent>::getTypeId()) {
+    renderSpriteAnimatorComponent(static_cast<SpriteAnimatorComponent&>(component));
+  }
+  else if (typeId == TypeTraits<DirectionalLightComponent>::getTypeId() ||
+           typeId == TypeTraits<PointLightComponent>::getTypeId() ||
+           typeId == TypeTraits<SpotLightComponent>::getTypeId()) {
+    renderLightComponent(static_cast<LightComponent&>(component));
+  }
+  else if (typeId == TypeTraits<SkyLightComponent>::getTypeId()) {
+    renderSkyLightComponent(static_cast<SkyLightComponent&>(component));
+  }
+  else if (typeId == TypeTraits<CameraComponent>::getTypeId()) {
+    renderCameraComponent(static_cast<CameraComponent&>(component));
+  }
+  else if (typeId == TypeTraits<ScriptComponent>::getTypeId()) {
+    renderScriptComponent(static_cast<ScriptComponent&>(component));
+  }
+  else {
+    ImGui::TextDisabled("This component has no editor.");
+  }
+  ComponentSectionUI::end();
 }
 
 /*
@@ -264,12 +422,33 @@ InspectorUI::renderPrefabInstance(GameObject& selected, GameObject& instance)
 void
 InspectorUI::renderTransform(GameObject& gameObject)
 {
-  if (!ImGui::CollapsingHeader(ICON_FA_VECTOR_SQUARE "  Transform###Transform",
-                               ImGuiTreeNodeFlags_DefaultOpen)) {
+  const bool bOpen = ImGui::CollapsingHeader(ICON_FA_VECTOR_SQUARE "  Transform###Transform",
+                                             ImGuiTreeNodeFlags_DefaultOpen);
+  ImGui::SetItemTooltip("Right click to reset");
+
+  Transform& transform = gameObject.getTransform();
+  // Every instance is placed where it is dropped, so the prefab keeps no position; its
+  // rotation and scale are what new instances start with.
+  const bool bPrefabRoot = &gameObject == EditorScene::getPrefabRoot().get();
+  if (ImGui::BeginPopupContextItem("##transformMenu")) {
+    if (ImGui::MenuItem("Reset Position", nullptr, false, !bPrefabRoot)) {
+      EditorScene::recordChange(gameObject, "Reset Position");
+      transform.setLocalPosition(Vector3::ZERO);
+    }
+    if (ImGui::MenuItem("Reset Rotation")) {
+      EditorScene::recordChange(gameObject, "Reset Rotation");
+      transform.setLocalRotation(Quaternion::IDENTITY);
+    }
+    if (ImGui::MenuItem("Reset Scale")) {
+      EditorScene::recordChange(gameObject, "Reset Scale");
+      transform.setLocalScale(Vector3::UNIT);
+    }
+    ImGui::EndPopup();
+  }
+  if (!bOpen) {
     return;
   }
 
-  Transform& transform = gameObject.getTransform();
   // Read again also when something else (the viewport gizmo) turned the object.
   if (m_rotationOwner != &gameObject || transform.getLocalRotation() != m_rotationShown) {
     m_rotationOwner = &gameObject;
@@ -280,9 +459,6 @@ InspectorUI::renderTransform(GameObject& gameObject)
     m_rotationDegrees[2] = rotator.yaw.valueDegree();
   }
 
-  // Every instance is placed where it is dropped, so the prefab keeps no position; its
-  // rotation and scale are what new instances start with.
-  const bool bPrefabRoot = &gameObject == EditorScene::getPrefabRoot().get();
   if (bPrefabRoot) {
     ImGui::TextWrapped("Prefab root: position is locked, each instance goes where it is "
                        "dropped. Rotation and scale are what new instances start with; "
@@ -294,8 +470,7 @@ InspectorUI::renderTransform(GameObject& gameObject)
   static constexpr const ANSICHAR* kPositionTooltips[3] = {"X (forward)", "Y (right)",
                                                            "Z (up)"};
   ImGui::BeginDisabled(bPrefabRoot);
-  if (renderAxisRow(ICON_FA_ARROWS_ALT "  Position", positionValues, 0.01f, 0.0f, "%.3f",
-                    kPositionTooltips)) {
+  if (renderAxisRow("Position", positionValues, 0.01f, 0.0f, "%.3f", kPositionTooltips)) {
     EditorScene::recordChange(gameObject, "Move");
     transform.setLocalPosition(
         Vector3(positionValues[0], positionValues[1], positionValues[2]));
@@ -304,8 +479,7 @@ InspectorUI::renderTransform(GameObject& gameObject)
 
   static constexpr const ANSICHAR* kRotationTooltips[3] = {
       "Roll (around X)", "Pitch (around Y)", "Yaw (around Z)"};
-  if (renderAxisRow(ICON_FA_SYNC_ALT "  Rotation", m_rotationDegrees, 0.5f, 0.0f, "%.1f",
-                    kRotationTooltips)) {
+  if (renderAxisRow("Rotation", m_rotationDegrees, 0.5f, 0.0f, "%.1f", kRotationTooltips)) {
     EditorScene::recordChange(gameObject, "Rotate");
     transform.setLocalRotation(
         Quaternion(Rotator(m_rotationDegrees[1], m_rotationDegrees[2], m_rotationDegrees[0])));
@@ -315,11 +489,11 @@ InspectorUI::renderTransform(GameObject& gameObject)
   const Vector3& scale = transform.getLocalScale();
   float scaleValues[3] = {scale.x, scale.y, scale.z};
   static constexpr const ANSICHAR* kScaleTooltips[3] = {"X", "Y", "Z"};
-  if (renderAxisRow(ICON_FA_EXPAND_ARROWS_ALT "  Scale", scaleValues, 0.01f, 1.0f, "%.3f",
-                    kScaleTooltips)) {
+  if (renderAxisRow("Scale", scaleValues, 0.01f, 1.0f, "%.3f", kScaleTooltips)) {
     EditorScene::recordChange(gameObject, "Scale");
     transform.setLocalScale(Vector3(scaleValues[0], scaleValues[1], scaleValues[2]));
   }
+  ImGui::Spacing();
 }
 
 /*
@@ -327,59 +501,88 @@ InspectorUI::renderTransform(GameObject& gameObject)
 void
 InspectorUI::renderModelComponent(ModelComponent& modelComponent)
 {
-  if (!ImGui::CollapsingHeader(ICON_FA_CUBE "  Model###Model",
-                               ImGuiTreeNodeFlags_DefaultOpen)) {
-    return;
-  }
-
-  bool bVisible = modelComponent.isEnabled();
-  if (ImGui::Checkbox("Visible", &bVisible)) {
-    EditorScene::recordChange(*modelComponent.getOwner(), "Edit Visible");
-    modelComponent.setEnabled(bVisible);
-  }
-
+  GameObject& gameObject = *modelComponent.getOwner();
   const SPtr<Model>& model = modelComponent.getModel();
   const uint32 nodeIndex = modelComponent.getNodeIndex();
+
   if (modelComponent.isWholeModel()) {
-    ImGui::Text("Nodes: %u", model ? model->getNodeCount() : 0u);
+    UUID modelId = getAssetId(modelComponent.getModelAsset(), UUID::null());
+    const AssetSlotDesc slot{.label = "Model",
+                             .typeIds = getAssetTypes<ModelAsset>(),
+                             .noneText = "None"};
+    if (InspectorWidgetsUI::assetSlot(slot, modelId)) {
+      EditorScene::recordChange(gameObject, "Set Model");
+      modelComponent.setModel(loadAs<ModelAsset>(modelId));
+    }
+  }
+  else if (model && nodeIndex < model->getNodeCount()) {
+    const ANSICHAR* nodeName = model->getNodes()[nodeIndex].name.c_str();
+    const SPtr<ModelAsset>& modelAsset = modelComponent.getModelAsset();
+    renderInfoRow("Model", modelAsset ? modelAsset->getName() : "(missing)");
+    InspectorWidgetsUI::label("Part");
+    if (modelComponent.getMeshIndex() == ModelComponent::ALL) {
+      ImGui::Text("Node %s", nodeName);
+    }
+    else {
+      ImGui::Text("Node %s, mesh %u", nodeName, modelComponent.getMeshIndex());
+    }
+  }
+
+  if (model && modelComponent.isWholeModel()) {
+    InspectorWidgetsUI::label("Nodes");
+    ImGui::Text("%u", model->getNodeCount());
   }
   if (model && model->hasSkeleton()) {
     const SPtr<SkeletonAsset>& skeleton = model->getSkeleton();
-    ImGui::Text(ICON_FA_BONE "  Skeleton: %s", skeleton ? skeleton->getName() : "(missing)");
+    renderInfoRow("Skeleton", skeleton ? skeleton->getName() : "(missing)");
 #if USING(CH_DEBUG_DRAW)
+    InspectorWidgetsUI::label("Show Skeleton", "Draws the bones in the viewport");
     bool bShowSkeleton = ViewportTools::areSkeletonsVisible();
-    if (ImGui::Checkbox("Show Skeleton", &bShowSkeleton)) {
+    if (ImGui::Checkbox("##ShowSkeleton", &bShowSkeleton)) {
       ViewportTools::setSkeletonsVisible(bShowSkeleton);
     }
 #endif // USING(CH_DEBUG_DRAW)
   }
-  else if (model && nodeIndex < model->getNodeCount()) {
-    const ANSICHAR* nodeName = model->getNodes()[nodeIndex].name.c_str();
-    if (modelComponent.getMeshIndex() == ModelComponent::ALL) {
-      ImGui::Text("Part: node %s", nodeName);
-    }
-    else {
-      ImGui::Text("Part: node %s, mesh %u", nodeName, modelComponent.getMeshIndex());
-    }
-  }
-
-  if (modelComponent.isWholeModel() &&
-      !modelComponent.getOwner()->getComponent<AnimatorComponent>()) {
-    renderAddAnimator(modelComponent);
-  }
 
   const Vector<uint32>& usedSlots = modelComponent.getUsedMaterialSlots();
-  if (usedSlots.empty() ||
-      !ImGui::TreeNodeEx(ICON_FA_PALETTE "  Materials###Materials",
-                         ImGuiTreeNodeFlags_DefaultOpen)) {
+  if (usedSlots.empty()) {
     return;
   }
+  ImGui::SeparatorText("Materials");
   for (const uint32 slot : usedSlots) {
     ImGui::PushID(static_cast<int32>(slot));
     renderMaterialSlot(modelComponent, slot);
     ImGui::PopID();
   }
-  ImGui::TreePop();
+}
+
+/*
+ * Clearing a slot only drops this object's override; the model's own material stays.
+ */
+void
+InspectorUI::renderMaterialSlot(ModelComponent& modelComponent, uint32 slot)
+{
+  GameObject& gameObject = *modelComponent.getOwner();
+  const ModelMaterialSlot& modelSlot = modelComponent.getModel()->getMaterialSlots()[slot];
+  const SPtr<MaterialInterfaceAsset>& material = modelComponent.getMaterial(slot);
+  const bool bOverride = modelComponent.getMaterialOverride(slot) != nullptr;
+
+  UUID materialId = getAssetId(material, UUID::null());
+  const AssetSlotDesc desc{
+      .label = modelSlot.name.c_str(),
+      .typeIds = getMaterialTypes(),
+      .noneText = "None",
+      .tooltip = bOverride ? "Set on this object only; clear it to use the model's material"
+                           : "The model's material; picking another sets it on this object "
+                             "only",
+      .bCanClear = bOverride};
+  if (InspectorWidgetsUI::assetSlot(desc, materialId)) {
+    EditorScene::recordChange(gameObject, materialId.isNull() ? "Clear Material"
+                                                              : "Set Material");
+    modelComponent.setMaterial(
+        slot, MaterialInterfaceAsset::fromAsset(InspectorWidgetsUI::loadAsset(materialId)));
+  }
+  renderMaterialValues(modelComponent.getMaterial(slot));
 }
 
 /*
@@ -390,21 +593,12 @@ InspectorUI::renderModelComponent(ModelComponent& modelComponent)
 void
 InspectorUI::renderShapeComponent(ShapeComponent& shapeComponent)
 {
-  if (!ImGui::CollapsingHeader(ICON_FA_SHAPES "  Shape###Shape",
-                               ImGuiTreeNodeFlags_DefaultOpen)) {
-    return;
-  }
   GameObject& gameObject = *shapeComponent.getOwner();
-
-  bool bEnabled = shapeComponent.isEnabled();
-  if (ImGui::Checkbox("Visible##Shape", &bEnabled)) {
-    EditorScene::recordChange(gameObject, "Edit Visible");
-    shapeComponent.setEnabled(bEnabled);
-  }
 
   ShapeDesc shape = shapeComponent.getShape();
   bool bChanged = false;
-  if (ImGui::BeginCombo("Type", MeshGenerator::getName(shape.type))) {
+  InspectorWidgetsUI::label("Type");
+  if (ImGui::BeginCombo("##Type", MeshGenerator::getName(shape.type))) {
     for (uint32 i = 0; i < static_cast<uint32>(ShapeType::COUNT); ++i) {
       const ShapeType type = static_cast<ShapeType>(i);
       if (ImGui::Selectable(MeshGenerator::getName(type), type == shape.type)) {
@@ -418,40 +612,47 @@ InspectorUI::renderShapeComponent(ShapeComponent& shapeComponent)
   const float minSize = MeshGenerator::MIN_SIZE;
   constexpr float kMaxSize = 100000.0f;
   constexpr float kSizeSpeed = 0.01f;
-  const auto dragCount = [&bChanged](const ANSICHAR* label, uint32& value, uint32 low,
-                                     uint32 high) {
+  const auto dragCount = [&bChanged](const ANSICHAR* label, const ANSICHAR* tooltip,
+                                     uint32& value, uint32 low, uint32 high) {
+    InspectorWidgetsUI::label(label, tooltip);
+    ImGui::PushID(label);
     int32 count = static_cast<int32>(value);
-    if (ImGui::DragInt(label, &count, 0.2f, static_cast<int32>(low),
+    if (ImGui::DragInt("##count", &count, 0.2f, static_cast<int32>(low),
                        static_cast<int32>(high), "%d", ImGuiSliderFlags_AlwaysClamp)) {
       value = static_cast<uint32>(count);
       bChanged = true;
     }
+    ImGui::PopID();
   };
   switch (shape.type) {
     case ShapeType::Plane:
-      bChanged |= ImGui::DragFloat2("Size", &shape.size.x, kSizeSpeed, minSize, kMaxSize);
-      dragCount("Subdivisions", shape.subdivisions, 1, MeshGenerator::MAX_SUBDIVISIONS);
+      InspectorWidgetsUI::label("Size");
+      bChanged |= ImGui::DragFloat2("##Size", &shape.size.x, kSizeSpeed, minSize, kMaxSize);
+      dragCount("Subdivisions", nullptr, shape.subdivisions, 1,
+                MeshGenerator::MAX_SUBDIVISIONS);
       break;
     case ShapeType::Box:
-      bChanged |= ImGui::DragFloat3("Size", &shape.size.x, kSizeSpeed, minSize, kMaxSize);
+      InspectorWidgetsUI::label("Size");
+      bChanged |= ImGui::DragFloat3("##Size", &shape.size.x, kSizeSpeed, minSize, kMaxSize);
       break;
     case ShapeType::Sphere:
     case ShapeType::Capsule:
     case ShapeType::Cylinder:
     case ShapeType::Cone:
-      bChanged |= ImGui::DragFloat("Radius", &shape.radius, kSizeSpeed, minSize, kMaxSize);
+      InspectorWidgetsUI::label("Radius");
+      bChanged |= ImGui::DragFloat("##Radius", &shape.radius, kSizeSpeed, minSize, kMaxSize);
       if (shape.type != ShapeType::Sphere) {
-        bChanged |= ImGui::DragFloat("Height", &shape.height, kSizeSpeed, minSize, kMaxSize);
-        if (shape.type == ShapeType::Capsule) {
-          ImGui::SetItemTooltip("From tip to tip; at least twice the radius");
-        }
+        InspectorWidgetsUI::label("Height", shape.type == ShapeType::Capsule
+                                                ? "From tip to tip; at least twice the radius"
+                                                : nullptr);
+        bChanged |=
+            ImGui::DragFloat("##Height", &shape.height, kSizeSpeed, minSize, kMaxSize);
       }
-      dragCount("Segments", shape.segments, MeshGenerator::MIN_SEGMENTS,
-                MeshGenerator::MAX_SEGMENTS);
-      ImGui::SetItemTooltip("Sides around the Z axis");
+      dragCount("Segments", "Sides around the Z axis", shape.segments,
+                MeshGenerator::MIN_SEGMENTS, MeshGenerator::MAX_SEGMENTS);
       if (shape.type == ShapeType::Sphere || shape.type == ShapeType::Capsule) {
-        dragCount("Rings", shape.rings, MeshGenerator::MIN_RINGS, MeshGenerator::MAX_RINGS);
-        ImGui::SetItemTooltip("Rows from pole to pole");
+        dragCount("Rings", "Rows from pole to pole", shape.rings, MeshGenerator::MIN_RINGS,
+                  MeshGenerator::MAX_RINGS);
       }
       break;
     case ShapeType::COUNT:
@@ -462,81 +663,62 @@ InspectorUI::renderShapeComponent(ShapeComponent& shapeComponent)
     shapeComponent.setShape(shape);
   }
 
-  // Dropping a material sets it on this shape only; editing it changes the shared asset.
-  const SPtr<MaterialInterfaceAsset>& material = shapeComponent.getMaterial();
-  const ANSICHAR* materialName = "None (drop a material)";
-  if (material) {
-    materialName = material->getName();
+  // Picking a material sets it on this shape only; editing it changes the shared asset.
+  UUID materialId = getAssetId(shapeComponent.getMaterial(), shapeComponent.getMaterialId());
+  const AssetSlotDesc slot{.label = "Material",
+                           .typeIds = getMaterialTypes(),
+                           .noneText = "Default",
+                           .missingText = "Missing material"};
+  if (InspectorWidgetsUI::assetSlot(slot, materialId)) {
+    EditorScene::recordChange(gameObject, materialId.isNull() ? "Clear Material"
+                                                              : "Set Material");
+    shapeComponent.setMaterial(
+        MaterialInterfaceAsset::fromAsset(InspectorWidgetsUI::loadAsset(materialId)));
   }
-  else if (!shapeComponent.getMaterialId().isNull()) {
-    materialName = "Missing material";
-  }
-  ImGui::Button(materialName, ImVec2(-FLT_MIN, 0.0f));
-  if (ImGui::BeginDragDropTarget()) {
-    if (SPtr<MaterialInterfaceAsset> dropped = AssetDragDrop::acceptMaterial()) {
-      EditorScene::recordChange(gameObject, "Set Material");
-      shapeComponent.setMaterial(dropped);
-    }
-    ImGui::EndDragDropTarget();
-  }
-  if (!shapeComponent.getMaterialId().isNull() && ImGui::SmallButton("Clear##ShapeMaterial")) {
-    EditorScene::recordChange(gameObject, "Clear Material");
-    shapeComponent.setMaterial(nullptr);
-  }
-  if (material) {
-    MaterialEditorUI::render(material);
-  }
+  renderMaterialValues(shapeComponent.getMaterial());
 }
 
 /*
  */
 void
-InspectorUI::renderLightComponent(GameObject& gameObject)
+InspectorUI::renderLightComponent(LightComponent& light)
 {
+  GameObject& gameObject = *light.getOwner();
   PointLightComponent* pointLight = gameObject.getComponent<PointLightComponent>();
   SpotLightComponent* spotLight = gameObject.getComponent<SpotLightComponent>();
-  LightComponent* light = gameObject.getComponent<DirectionalLightComponent>();
-  const ANSICHAR* title = ICON_FA_SUN "  Directional Light###DirectionalLight";
-  if (pointLight) {
-    light = pointLight;
-    title = ICON_FA_LIGHTBULB "  Point Light###PointLight";
+  if (pointLight != &light) {
+    pointLight = nullptr;
   }
-  else if (spotLight) {
-    light = spotLight;
-    title = ICON_FA_BULLSEYE "  Spot Light###SpotLight";
-  }
-  if (!light || !ImGui::CollapsingHeader(title, ImGuiTreeNodeFlags_DefaultOpen)) {
-    return;
+  if (spotLight != &light) {
+    spotLight = nullptr;
   }
 
-  bool bEnabled = light->isEnabled();
-  if (ImGui::Checkbox("Enabled", &bEnabled)) {
-    EditorScene::recordChange(gameObject, "Edit Enabled");
-    light->setEnabled(bEnabled);
-  }
-
-  const LinearColor& color = light->getColor();
+  const LinearColor& color = light.getColor();
   float colorValues[3] = {color.r, color.g, color.b};
-  if (ImGui::ColorEdit3("Color", colorValues, ImGuiColorEditFlags_Float)) {
+  InspectorWidgetsUI::label("Color");
+  if (ImGui::ColorEdit3("##Color", colorValues, ImGuiColorEditFlags_Float)) {
     EditorScene::recordChange(gameObject, "Edit Color");
-    light->setColor(LinearColor(colorValues[0], colorValues[1], colorValues[2], 1.0f));
+    light.setColor(LinearColor(colorValues[0], colorValues[1], colorValues[2], 1.0f));
   }
 
-  float intensity = light->getIntensity();
-  if (ImGui::DragFloat("Intensity", &intensity, 0.05f, 0.0f, 10000.0f)) {
+  float intensity = light.getIntensity();
+  InspectorWidgetsUI::label("Intensity");
+  if (ImGui::DragFloat("##Intensity", &intensity, 0.05f, 0.0f, 10000.0f)) {
     EditorScene::recordChange(gameObject, "Edit Intensity");
-    light->setIntensity(intensity);
+    light.setIntensity(intensity);
   }
 
-  bool bCastShadows = light->getCastShadows();
-  if (ImGui::Checkbox("Cast Shadows", &bCastShadows)) {
+  bool bCastShadows = light.getCastShadows();
+  InspectorWidgetsUI::label("Cast Shadows");
+  if (ImGui::Checkbox("##CastShadows", &bCastShadows)) {
     EditorScene::recordChange(gameObject, "Edit Cast Shadows");
-    light->setCastShadows(bCastShadows);
+    light.setCastShadows(bCastShadows);
   }
 
   if (pointLight) {
     float range = pointLight->getRange();
-    if (ImGui::DragFloat("Range", &range, 0.1f, 0.0f, 100000.0f)) {
+    InspectorWidgetsUI::label("Range");
+    if (ImGui::DragFloat("##Range", &range, 0.1f, 0.0f, 100000.0f)) {
       EditorScene::recordChange(gameObject, "Edit Range");
       pointLight->setRange(range);
     }
@@ -544,14 +726,19 @@ InspectorUI::renderLightComponent(GameObject& gameObject)
 
   if (spotLight) {
     float range = spotLight->getRange();
-    if (ImGui::DragFloat("Range", &range, 0.1f, 0.0f, 100000.0f)) {
+    InspectorWidgetsUI::label("Range");
+    if (ImGui::DragFloat("##Range", &range, 0.1f, 0.0f, 100000.0f)) {
       EditorScene::recordChange(gameObject, "Edit Range");
       spotLight->setRange(range);
     }
     float inner = spotLight->getInnerConeAngle().valueDegree();
     float outer = spotLight->getOuterConeAngle().valueDegree();
-    const bool bInnerChanged = ImGui::SliderFloat("Inner Angle", &inner, 0.0f, 89.0f);
-    const bool bOuterChanged = ImGui::SliderFloat("Outer Angle", &outer, 0.0f, 89.0f);
+    InspectorWidgetsUI::label("Inner Angle");
+    const bool bInnerChanged =
+        ImGui::SliderFloat("##InnerAngle", &inner, 0.0f, 89.0f, "%.1f deg");
+    InspectorWidgetsUI::label("Outer Angle");
+    const bool bOuterChanged =
+        ImGui::SliderFloat("##OuterAngle", &outer, 0.0f, 89.0f, "%.1f deg");
     if (bInnerChanged || bOuterChanged) {
       EditorScene::recordChange(gameObject, "Edit Cone");
       spotLight->setConeAngles(Degree(inner), Degree(outer));
@@ -566,40 +753,28 @@ InspectorUI::renderLightComponent(GameObject& gameObject)
 void
 InspectorUI::renderSpriteComponent(SpriteComponent& spriteComponent)
 {
-  if (!ImGui::CollapsingHeader(ICON_FA_IMAGE "  Sprite###Sprite",
-                               ImGuiTreeNodeFlags_DefaultOpen)) {
-    return;
-  }
   GameObject& gameObject = *spriteComponent.getOwner();
 
-  bool bEnabled = spriteComponent.isEnabled();
-  if (ImGui::Checkbox("Visible##Sprite", &bEnabled)) {
-    EditorScene::recordChange(gameObject, "Edit Visible");
-    spriteComponent.setEnabled(bEnabled);
-  }
-
-  // A texture, an atlas or one of its frames dropped anywhere on the image or the names.
-  constexpr ImVec2 kThumbnailSize(64.0f, 64.0f);
+  // The image shown; a texture, an atlas or one of its frames can be dropped on it.
+  constexpr ImVec2 kPreviewSize(64.0f, 64.0f);
   const SPtr<SpriteAtlasAsset>& atlas = spriteComponent.getAtlas();
   const SPtr<TextureAsset>& texture = spriteComponent.getTexture();
   const ITexture* gpuTexture = texture ? texture->getTexture().get() : nullptr;
   const uint64 textureId = gpuTexture ? ImGuiRenderer::getTextureId(*gpuTexture) : 0;
+  InspectorWidgetsUI::label("Preview", "Drop a texture, an atlas or an atlas frame here");
   if (atlas) {
     ImGui::BeginGroup();
-    SpriteAtlasEditorUI::drawFrame(*atlas, spriteComponent.getFrame(), kThumbnailSize.x,
-                                   kThumbnailSize.y);
+    SpriteAtlasEditorUI::drawFrame(*atlas, spriteComponent.getFrame(), kPreviewSize.x,
+                                   kPreviewSize.y);
     ImGui::EndGroup();
   }
   else if (textureId != 0) {
-    ImGui::Image(static_cast<ImTextureID>(textureId), kThumbnailSize);
+    ImGui::Image(static_cast<ImTextureID>(textureId), kPreviewSize);
   }
   else {
-    ImGui::Button("##noSpriteTexture", kThumbnailSize);
+    ImGui::Button("##noSpriteTexture", kPreviewSize);
   }
-  const auto acceptDrop = [&]() {
-    if (!ImGui::BeginDragDropTarget()) {
-      return;
-    }
+  if (ImGui::BeginDragDropTarget()) {
     SPtr<SpriteAtlasAsset> droppedAtlas;
     uint32 droppedFrame = 0;
     if (SPtr<TextureAsset> dropped = AssetDragDrop::acceptTexture()) {
@@ -615,57 +790,60 @@ InspectorUI::renderSpriteComponent(SpriteComponent& spriteComponent)
       spriteComponent.setAtlasFrame(droppedAtlas, droppedFrame);
     }
     ImGui::EndDragDropTarget();
-  };
-  acceptDrop();
-  ImGui::SameLine();
-  ImGui::BeginGroup();
+  }
+
+  // An atlas replaces the texture: the sprite shows one of its frames.
+  UUID atlasId = getAssetId(atlas, spriteComponent.getAtlasId());
+  const AssetSlotDesc atlasSlot{.label = "Atlas",
+                                .typeIds = getAssetTypes<SpriteAtlasAsset>(),
+                                .noneText = "None",
+                                .missingText = "Missing atlas",
+                                .tooltip = "Shows one frame of the atlas instead of a texture"};
+  if (InspectorWidgetsUI::assetSlot(atlasSlot, atlasId)) {
+    if (atlasId.isNull()) {
+      EditorScene::recordChange(gameObject, "Clear Sprite Atlas");
+      spriteComponent.setTexture(nullptr);
+    }
+    else if (SPtr<SpriteAtlasAsset> picked = loadAs<SpriteAtlasAsset>(atlasId)) {
+      EditorScene::recordChange(gameObject, "Set Sprite Atlas");
+      spriteComponent.setAtlasFrame(picked, 0);
+    }
+  }
   if (atlas) {
-    ImGui::Text("Atlas: %s", atlas->getName());
     uint32 frame = spriteComponent.getFrame();
-    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
-    if (SpriteAtlasEditorUI::pickFrame("##spriteFrame", *atlas, frame)) {
+    InspectorWidgetsUI::label("Frame");
+    if (SpriteAtlasEditorUI::pickFrame("##Frame", *atlas, frame)) {
       EditorScene::recordChange(gameObject, "Set Sprite Frame");
       spriteComponent.setFrame(frame);
     }
-    if (ImGui::SmallButton(ICON_FA_TH "  Edit Atlas")) {
-      AssetInspectorUI::open(atlas);
-    }
-    ImGui::SameLine();
   }
   else {
-    ImGui::TextUnformatted("Texture");
+    UUID textureAssetId = getAssetId(texture, spriteComponent.getTextureId());
+    const AssetSlotDesc textureSlot{.label = "Texture",
+                                    .typeIds = getAssetTypes<TextureAsset>(),
+                                    .noneText = "None (a white square)",
+                                    .missingText = "Missing texture"};
+    if (InspectorWidgetsUI::assetSlot(textureSlot, textureAssetId)) {
+      EditorScene::recordChange(gameObject, "Set Sprite Texture");
+      spriteComponent.setTexture(loadAs<TextureAsset>(textureAssetId));
+    }
     if (texture) {
-      ImGui::TextDisabled("%s (%u x %u)", texture->getName(), texture->getWidth(),
-                          texture->getHeight());
-    }
-    else if (!spriteComponent.getAtlasId().isNull()) {
-      ImGui::TextDisabled("Missing atlas");
-    }
-    else if (!spriteComponent.getTextureId().isNull()) {
-      ImGui::TextDisabled("Missing texture");
-    }
-    else {
-      ImGui::TextDisabled("None (drop a texture, an atlas or a frame)");
+      InspectorWidgetsUI::label("Size");
+      ImGui::TextDisabled("%u x %u px", texture->getWidth(), texture->getHeight());
     }
   }
-  if ((!spriteComponent.getTextureId().isNull() || !spriteComponent.getAtlasId().isNull()) &&
-      ImGui::SmallButton("Clear##Sprite")) {
-    EditorScene::recordChange(gameObject, "Clear Sprite Texture");
-    spriteComponent.setTexture(nullptr);
-  }
-  ImGui::EndGroup();
-  acceptDrop();
 
   // An atlas frame brings its own rectangle and pivot.
   ImGui::BeginDisabled(atlas != nullptr);
   Vector2 sourcePosition = spriteComponent.getSourcePosition();
   Vector2 sourceSize = spriteComponent.getSourceSize();
-  bool bRectChanged = ImGui::DragFloat2("Source Position", &sourcePosition.x, 1.0f, 0.0f,
+  InspectorWidgetsUI::label("Source Position",
+                            "Top left corner of the part of the texture shown, in pixels");
+  bool bRectChanged = ImGui::DragFloat2("##SourcePosition", &sourcePosition.x, 1.0f, 0.0f,
                                         100000.0f, "%.0f");
-  ImGui::SetItemTooltip("Top left corner of the part of the texture shown, in pixels");
+  InspectorWidgetsUI::label("Source Size", "In pixels; 0 shows the whole texture");
   bRectChanged |=
-      ImGui::DragFloat2("Source Size", &sourceSize.x, 1.0f, 0.0f, 100000.0f, "%.0f");
-  ImGui::SetItemTooltip("In pixels; 0 shows the whole texture");
+      ImGui::DragFloat2("##SourceSize", &sourceSize.x, 1.0f, 0.0f, 100000.0f, "%.0f");
   if (bRectChanged) {
     EditorScene::recordChange(gameObject, "Edit Source Rect");
     spriteComponent.setSourceRect(sourcePosition, sourceSize);
@@ -673,7 +851,8 @@ InspectorUI::renderSpriteComponent(SpriteComponent& spriteComponent)
   ImGui::EndDisabled();
 
   float pixelsPerUnit = spriteComponent.getPixelsPerUnit();
-  if (ImGui::DragFloat("Pixels Per Unit", &pixelsPerUnit, 0.5f,
+  InspectorWidgetsUI::label("Pixels Per Unit");
+  if (ImGui::DragFloat("##PixelsPerUnit", &pixelsPerUnit, 0.5f,
                        SpriteComponent::MIN_PIXELS_PER_UNIT, 100000.0f, "%.2f")) {
     EditorScene::recordChange(gameObject, "Edit Pixels Per Unit");
     spriteComponent.setPixelsPerUnit(pixelsPerUnit);
@@ -681,24 +860,27 @@ InspectorUI::renderSpriteComponent(SpriteComponent& spriteComponent)
 
   Vector2 pivot = spriteComponent.getPivot();
   ImGui::BeginDisabled(atlas != nullptr);
-  if (ImGui::DragFloat2("Pivot", &pivot.x, 0.01f, -10.0f, 10.0f, "%.2f")) {
+  InspectorWidgetsUI::label("Pivot", "(0, 0) is the bottom left corner, (1, 1) the top right "
+                                     "one");
+  if (ImGui::DragFloat2("##Pivot", &pivot.x, 0.01f, -10.0f, 10.0f, "%.2f")) {
     EditorScene::recordChange(gameObject, "Edit Pivot");
     spriteComponent.setPivot(pivot);
   }
   ImGui::EndDisabled();
-  ImGui::SetItemTooltip("(0, 0) is the bottom left corner, (1, 1) the top right one");
 
   LinearColor color = spriteComponent.getColor();
-  if (ImGui::ColorEdit4("Color##Sprite", &color.r, ImGuiColorEditFlags_Float)) {
+  InspectorWidgetsUI::label("Color");
+  if (ImGui::ColorEdit4("##Color", &color.r, ImGuiColorEditFlags_Float)) {
     EditorScene::recordChange(gameObject, "Edit Color");
     spriteComponent.setColor(color);
   }
 
   bool bFlipX = spriteComponent.isFlippedX();
   bool bFlipY = spriteComponent.isFlippedY();
-  bool bFlipChanged = ImGui::Checkbox("Flip X", &bFlipX);
+  InspectorWidgetsUI::label("Flip");
+  bool bFlipChanged = ImGui::Checkbox("X##Flip", &bFlipX);
   ImGui::SameLine();
-  bFlipChanged |= ImGui::Checkbox("Flip Y", &bFlipY);
+  bFlipChanged |= ImGui::Checkbox("Y##Flip", &bFlipY);
   if (bFlipChanged) {
     EditorScene::recordChange(gameObject, "Edit Flip");
     spriteComponent.setFlip(bFlipX, bFlipY);
@@ -706,11 +888,15 @@ InspectorUI::renderSpriteComponent(SpriteComponent& spriteComponent)
 
   int32 sortingLayer = spriteComponent.getSortingLayer();
   int32 order = spriteComponent.getOrder();
-  bool bSortingChanged = ImGui::DragInt("Sorting Layer", &sortingLayer, 0.1f, INT16_MIN,
+  InspectorWidgetsUI::label("Sorting Layer",
+                            "Lower layers draw first, so higher ones cover them");
+  bool bSortingChanged = ImGui::DragInt("##SortingLayer", &sortingLayer, 0.1f, INT16_MIN,
                                         INT16_MAX, "%d", ImGuiSliderFlags_AlwaysClamp);
-  bSortingChanged |= ImGui::DragInt("Order in Layer", &order, 0.1f, INT16_MIN, INT16_MAX,
-                                    "%d", ImGuiSliderFlags_AlwaysClamp);
-  ImGui::SetItemTooltip("Lower layers and orders draw first, so higher ones cover them");
+  InspectorWidgetsUI::label("Order in Layer",
+                            "Within a layer, lower orders draw first, so higher ones cover "
+                            "them");
+  bSortingChanged |= ImGui::DragInt("##Order", &order, 0.1f, INT16_MIN, INT16_MAX, "%d",
+                                    ImGuiSliderFlags_AlwaysClamp);
   if (bSortingChanged) {
     EditorScene::recordChange(gameObject, "Edit Sorting");
     spriteComponent.setSorting(static_cast<int16>(sortingLayer), static_cast<int16>(order));
@@ -720,7 +906,8 @@ InspectorUI::renderSpriteComponent(SpriteComponent& spriteComponent)
   static_assert(sizeof(kBlendNames) / sizeof(kBlendNames[0]) ==
                 static_cast<SIZE_T>(SpriteBlendMode::COUNT));
   int32 blendMode = static_cast<int32>(spriteComponent.getBlendMode());
-  if (ImGui::Combo("Blend", &blendMode, kBlendNames,
+  InspectorWidgetsUI::label("Blend");
+  if (ImGui::Combo("##Blend", &blendMode, kBlendNames,
                    static_cast<int32>(SpriteBlendMode::COUNT))) {
     EditorScene::recordChange(gameObject, "Edit Blend");
     spriteComponent.setBlendMode(static_cast<SpriteBlendMode>(blendMode));
@@ -730,26 +917,23 @@ InspectorUI::renderSpriteComponent(SpriteComponent& spriteComponent)
   static_assert(sizeof(kFilterNames) / sizeof(kFilterNames[0]) ==
                 static_cast<SIZE_T>(SpriteFilter::COUNT));
   int32 filter = static_cast<int32>(spriteComponent.getFilter());
-  if (ImGui::Combo("Filter", &filter, kFilterNames,
+  InspectorWidgetsUI::label("Filter", "Point keeps pixel art sharp; Linear smooths scaled "
+                                      "images");
+  if (ImGui::Combo("##Filter", &filter, kFilterNames,
                    static_cast<int32>(SpriteFilter::COUNT))) {
     EditorScene::recordChange(gameObject, "Edit Filter");
     spriteComponent.setFilter(static_cast<SpriteFilter>(filter));
   }
-  ImGui::SetItemTooltip("Point keeps pixel art sharp; Linear smooths scaled images");
 
   ScriptPropertyValue material;
   material.type = ScriptPropertyType::SpriteMaterial;
   material.object = spriteComponent.getMaterialId();
-  if (PropertyWidgetsUI::render({.label = "Material"}, material, gameObject)) {
+  const PropertyWidgetDesc materialDesc{
+      .label = "Material",
+      .tooltip = "Shared: editing it changes every sprite that uses it"};
+  if (PropertyWidgetsUI::render(materialDesc, material, gameObject)) {
     EditorScene::recordChange(gameObject, "Set Sprite Material");
     spriteComponent.setMaterialId(material.object);
-  }
-  if (const SPtr<SpriteMaterialAsset>& asset = spriteComponent.getMaterial()) {
-    if (ImGui::SmallButton(ICON_FA_EDIT "  Edit Material")) {
-      AssetInspectorUI::open(asset);
-    }
-    ImGui::SetItemTooltip("Opens the material in the Asset Inspector; it is shared, so every "
-                          "sprite using it changes");
   }
 }
 
@@ -759,145 +943,77 @@ InspectorUI::renderSpriteComponent(SpriteComponent& spriteComponent)
 void
 InspectorUI::renderSkyLightComponent(SkyLightComponent& skyLight)
 {
-  if (!ImGui::CollapsingHeader(ICON_FA_CLOUD_SUN "  Sky Light###SkyLight",
-                               ImGuiTreeNodeFlags_DefaultOpen)) {
-    return;
-  }
   GameObject& gameObject = *skyLight.getOwner();
 
-  bool bEnabled = skyLight.isEnabled();
-  if (ImGui::Checkbox("Enabled##Sky", &bEnabled)) {
-    EditorScene::recordChange(gameObject, "Edit Enabled");
-    skyLight.setEnabled(bEnabled);
+  const SPtr<TextureAsset>& texture = skyLight.getTexture();
+  UUID imageId = getAssetId(texture, skyLight.getTextureId());
+  const AssetSlotDesc slot{.label = "Image",
+                           .typeIds = getAssetTypes<TextureAsset>(),
+                           .noneText = "None",
+                           .missingText = "Missing image",
+                           .tooltip = "An equirectangular HDR image"};
+  if (InspectorWidgetsUI::assetSlot(slot, imageId)) {
+    EditorScene::recordChange(gameObject, imageId.isNull() ? "Clear Sky Image"
+                                                           : "Set Sky Image");
+    skyLight.setTexture(loadAs<TextureAsset>(imageId));
   }
 
   // Equirectangular images are twice as wide as tall.
-  constexpr ImVec2 kThumbnailSize(96.0f, 48.0f);
-  const SPtr<TextureAsset>& texture = skyLight.getTexture();
   const ITexture* gpuTexture = texture ? texture->getTexture().get() : nullptr;
-  const uint64 textureId = gpuTexture ? ImGuiRenderer::getTextureId(*gpuTexture) : 0;
-  if (textureId != 0) {
-    ImGui::Image(static_cast<ImTextureID>(textureId), kThumbnailSize);
+  if (gpuTexture) {
+    InspectorWidgetsUI::label("Preview");
+    const float width = ImGui::GetContentRegionAvail().x;
+    ImGui::Image(static_cast<ImTextureID>(ImGuiRenderer::getTextureId(*gpuTexture)),
+                 ImVec2(width, width * 0.5f));
   }
-  else {
-    ImGui::Button("##noSkyImage", kThumbnailSize);
-  }
-  const auto acceptDrop = [&]() {
-    if (!ImGui::BeginDragDropTarget()) {
-      return;
-    }
-    if (SPtr<TextureAsset> dropped = AssetDragDrop::acceptTexture()) {
-      EditorScene::recordChange(gameObject, "Set Sky Image");
-      skyLight.setTexture(dropped);
-    }
-    ImGui::EndDragDropTarget();
-  };
-  acceptDrop();
-  ImGui::SameLine();
-  ImGui::BeginGroup();
-  ImGui::TextUnformatted("Image");
-  if (texture) {
-    ImGui::TextDisabled("%s", texture->getName());
-  }
-  else if (!skyLight.getTextureId().isNull()) {
-    ImGui::TextDisabled("Missing image");
-  }
-  else {
-    ImGui::TextDisabled("None (drop an HDR image)");
-  }
-  if (!skyLight.getTextureId().isNull() && ImGui::SmallButton("Clear##Sky")) {
-    EditorScene::recordChange(gameObject, "Clear Sky Image");
-    skyLight.setTexture(nullptr);
-  }
-  ImGui::EndGroup();
-  acceptDrop();
 
   float intensity = skyLight.getIntensity();
-  if (ImGui::DragFloat("Intensity##Sky", &intensity, 0.01f, 0.0f, 1000.0f)) {
+  InspectorWidgetsUI::label("Intensity");
+  if (ImGui::DragFloat("##Intensity", &intensity, 0.01f, 0.0f, 1000.0f)) {
     EditorScene::recordChange(gameObject, "Edit Intensity");
     skyLight.setIntensity(intensity);
   }
 
   bool bShowSky = skyLight.getShowSky();
-  if (ImGui::Checkbox("Show Sky", &bShowSky)) {
+  InspectorWidgetsUI::label("Show Sky", "Draws the image behind the scene");
+  if (ImGui::Checkbox("##ShowSky", &bShowSky)) {
     EditorScene::recordChange(gameObject, "Edit Show Sky");
     skyLight.setShowSky(bShowSky);
   }
-  ImGui::SetItemTooltip("Draws the image behind the scene");
 }
 
 /*
- * Removing a script waits until every section is drawn, since the components are being walked.
  */
 void
-InspectorUI::renderScriptComponents(GameObject& gameObject)
-{
-  ScriptComponent* toRemove = nullptr;
-  for (const UniquePtr<Component>& component : gameObject.getComponents()) {
-    if (component->getTypeId() != TypeTraits<ScriptComponent>::getTypeId()) {
-      continue;
-    }
-    ScriptComponent& scriptComponent = static_cast<ScriptComponent&>(*component);
-    ImGui::PushID(&scriptComponent);
-    if (renderScriptComponent(scriptComponent)) {
-      toRemove = &scriptComponent;
-    }
-    ImGui::PopID();
-  }
-  if (toRemove) {
-    EditorScene::recordChange(gameObject, "Remove Script");
-    gameObject.removeComponent(*toRemove);
-  }
-  renderAddScript(gameObject);
-}
-
-/*
- */
-bool
 InspectorUI::renderScriptComponent(ScriptComponent& scriptComponent)
 {
-  if (!ImGui::CollapsingHeader(ICON_FA_FILE_CODE "  Script###Script",
-                               ImGuiTreeNodeFlags_DefaultOpen)) {
-    return false;
-  }
   GameObject& gameObject = *scriptComponent.getOwner();
 
-  bool bEnabled = scriptComponent.isEnabled();
-  if (ImGui::Checkbox("Enabled##Script", &bEnabled)) {
-    EditorScene::recordChange(gameObject, "Edit Enabled");
-    scriptComponent.setEnabled(bEnabled);
-  }
-
   const SPtr<ScriptAsset>& script = scriptComponent.getScript();
-  const ANSICHAR* scriptName = "None (drop a script)";
-  if (script) {
-    scriptName = script->getName();
-  }
-  else if (!scriptComponent.getScriptId().isNull()) {
-    scriptName = "Missing script";
-  }
-  ImGui::Button(scriptName, ImVec2(-FLT_MIN, 0.0f));
-  if (script) {
-    ImGui::SetItemTooltip("%s\nDrop another script to replace it",
-                          script->getFilePath().toString().c_str());
-  }
-  if (ImGui::BeginDragDropTarget()) {
-    if (SPtr<ScriptAsset> dropped = AssetDragDrop::acceptScript()) {
+  UUID scriptId = getAssetId(script, scriptComponent.getScriptId());
+  const AssetSlotDesc slot{.label = "Script",
+                           .typeIds = getAssetTypes<ScriptAsset>(),
+                           .noneText = "None",
+                           .missingText = "Missing script",
+                           .bCanClear = false};
+  if (InspectorWidgetsUI::assetSlot(slot, scriptId)) {
+    if (SPtr<ScriptAsset> picked = loadAs<ScriptAsset>(scriptId)) {
       EditorScene::recordChange(gameObject, "Set Script");
-      scriptComponent.setScript(dropped);
+      scriptComponent.setScript(picked);
     }
-    ImGui::EndDragDropTarget();
   }
-
-  if (script && ImGui::SmallButton(ICON_FA_EXTERNAL_LINK_ALT "  Open")) {
-    chUIHelpers::UIHelpers::openScript(script->getFilePath());
-  }
-  if (script) {
-    ImGui::SameLine();
-  }
-  const bool bRemove = ImGui::SmallButton(ICON_FA_TRASH "  Remove");
 
   if (EditorScene::isPlaying()) {
+    InspectorWidgetsUI::label("State");
+    if (scriptComponent.isRunning()) {
+      ImGui::TextColored(kGoodColor, "Running");
+    }
+    else if (scriptComponent.hasFailed()) {
+      ImGui::TextColored(kBadColor, "Stopped after an error (see the Output Log)");
+    }
+    else {
+      ImGui::TextDisabled("Not started");
+    }
     if (script && scriptComponent.isEnabled()) {
       ImGui::SameLine();
       if (ImGui::SmallButton(ICON_FA_REDO "  Restart")) {
@@ -905,67 +1021,8 @@ InspectorUI::renderScriptComponent(ScriptComponent& scriptComponent)
       }
       ImGui::SetItemTooltip("Runs onDestroy, then a new self and onStart");
     }
-    if (scriptComponent.isRunning()) {
-      ImGui::TextColored(ImVec4(0.4f, 0.85f, 0.4f, 1.0f), "Running");
-    }
-    else if (scriptComponent.hasFailed()) {
-      ImGui::TextColored(ImVec4(0.95f, 0.4f, 0.4f, 1.0f),
-                         "Stopped after an error (see the Output Log)");
-    }
-    else {
-      ImGui::TextDisabled("Not started");
-    }
   }
   ScriptPropertiesUI::render(scriptComponent);
-  return bRemove;
-}
-
-/*
- */
-void
-InspectorUI::renderAddScript(GameObject& gameObject)
-{
-  const auto addScript = [&gameObject](const SPtr<ScriptAsset>& script) {
-    EditorScene::recordChange(gameObject, "Add Script");
-    gameObject.addComponent<ScriptComponent>(script);
-  };
-
-  ImGui::Spacing();
-  if (ImGui::Button(ICON_FA_PLUS "  Add Script", ImVec2(-FLT_MIN, 0.0f))) {
-    ImGui::OpenPopup("AddScript");
-  }
-  ImGui::SetItemTooltip("Pick a script, or drop one from the Content Browser");
-  if (ImGui::BeginDragDropTarget()) {
-    if (SPtr<ScriptAsset> dropped = AssetDragDrop::acceptScript()) {
-      addScript(dropped);
-    }
-    ImGui::EndDragDropTarget();
-  }
-
-  if (!ImGui::BeginPopup("AddScript")) {
-    return;
-  }
-  // Only while the list is open, so the copy of the asset list is not made every frame.
-  AssetManager& assetManager = AssetManager::instance();
-  bool bAnyScript = false;
-  for (const SPtr<IAsset>& asset : assetManager.getAllAssets()) {
-    if (!asset->isTypeOf<ScriptAsset>()) {
-      continue;
-    }
-    bAnyScript = true;
-    ImGui::PushID(asset.get());
-    if (ImGui::Selectable(asset->getName())) {
-      if (assetManager.syncLoadAsset(asset)) {
-        addScript(std::static_pointer_cast<ScriptAsset>(asset));
-      }
-    }
-    ImGui::SetItemTooltip("%s", asset->getFilePath().toString().c_str());
-    ImGui::PopID();
-  }
-  if (!bAnyScript) {
-    ImGui::TextDisabled("No scripts yet: Content Browser > Create > Script");
-  }
-  ImGui::EndPopup();
 }
 
 /*
@@ -975,42 +1032,38 @@ InspectorUI::renderAddScript(GameObject& gameObject)
 void
 InspectorUI::renderCameraComponent(CameraComponent& camera)
 {
-  if (!ImGui::CollapsingHeader(ICON_FA_VIDEO "  Camera###Camera",
-                               ImGuiTreeNodeFlags_DefaultOpen)) {
-    return;
-  }
   GameObject& gameObject = *camera.getOwner();
 
-  bool bEnabled = camera.isEnabled();
-  if (ImGui::Checkbox("Enabled##Camera", &bEnabled)) {
-    EditorScene::recordChange(gameObject, "Edit Enabled");
-    camera.setEnabled(bEnabled);
-  }
-  ImGui::SetItemTooltip("Only enabled cameras can be the one a game views through");
-  ImGui::SameLine();
   const Scene* scene = gameObject.getScene();
   const CameraComponent* active = scene ? scene->getActiveCamera() : nullptr;
+  InspectorWidgetsUI::label("Active",
+                            "Only enabled cameras can be the one a game views through");
   if (active == &camera) {
-    ImGui::TextColored(ImVec4(0.4f, 0.85f, 0.4f, 1.0f), ICON_FA_CHECK "  Active camera");
+    ImGui::TextColored(kGoodColor, ICON_FA_CHECK "  This camera");
   }
   else if (active) {
-    ImGui::TextDisabled("Active: %s", active->getOwner()->getName().c_str());
+    ImGui::TextDisabled("%s", active->getOwner()->getName().c_str());
+  }
+  else {
+    ImGui::TextDisabled("None");
   }
 
   int32 priority = camera.getPriority();
-  if (ImGui::DragInt("Priority", &priority, 0.1f)) {
+  InspectorWidgetsUI::label("Priority",
+                            "The enabled camera with the highest priority is the one a game "
+                            "views through (the last one among equals); scripts can pick "
+                            "another with Scene.setActiveCamera");
+  if (ImGui::DragInt("##Priority", &priority, 0.1f)) {
     EditorScene::recordChange(gameObject, "Edit Priority");
     camera.setPriority(priority);
   }
-  ImGui::SetItemTooltip("The enabled camera with the highest priority is the one a game "
-                        "views through (the last one among equals); scripts can pick "
-                        "another with Scene.setActiveCamera");
 
   constexpr const ANSICHAR* kProjectionNames[] = {"Perspective", "Orthographic"};
   static_assert(sizeof(kProjectionNames) / sizeof(kProjectionNames[0]) ==
                 static_cast<SIZE_T>(CameraProjectionType::COUNT));
   int32 projection = static_cast<int32>(camera.getProjectionType());
-  if (ImGui::Combo("Projection", &projection, kProjectionNames,
+  InspectorWidgetsUI::label("Projection");
+  if (ImGui::Combo("##Projection", &projection, kProjectionNames,
                    static_cast<int32>(CameraProjectionType::COUNT))) {
     EditorScene::recordChange(gameObject, "Edit Projection");
     camera.setProjectionType(static_cast<CameraProjectionType>(projection));
@@ -1018,34 +1071,36 @@ InspectorUI::renderCameraComponent(CameraComponent& camera)
 
   if (camera.getProjectionType() == CameraProjectionType::Perspective) {
     float fieldOfView = camera.getFieldOfView().valueDegree();
-    if (ImGui::SliderFloat("Field of View", &fieldOfView, 1.0f, 170.0f, "%.1f deg")) {
+    InspectorWidgetsUI::label("Field of View", "Horizontal");
+    if (ImGui::SliderFloat("##FieldOfView", &fieldOfView, 1.0f, 170.0f, "%.1f deg")) {
       EditorScene::recordChange(gameObject, "Edit Field of View");
       camera.setFieldOfView(Degree(fieldOfView));
     }
-    ImGui::SetItemTooltip("Horizontal");
   }
   else {
     float size = camera.getOrthographicSize();
-    if (ImGui::DragFloat("Size", &size, 0.05f, 0.001f, 100000.0f)) {
+    InspectorWidgetsUI::label("Size", "Half the visible height, in world units");
+    if (ImGui::DragFloat("##Size", &size, 0.05f, 0.001f, 100000.0f)) {
       EditorScene::recordChange(gameObject, "Edit Size");
       camera.setOrthographicSize(size);
     }
-    ImGui::SetItemTooltip("Half the visible height, in world units");
   }
 
   float nearPlane = camera.getNearClipPlane();
   float farPlane = camera.getFarClipPlane();
-  const bool bNearChanged = ImGui::DragFloat("Near Plane", &nearPlane, 0.01f, 0.001f,
+  InspectorWidgetsUI::label("Near Plane");
+  const bool bNearChanged = ImGui::DragFloat("##NearPlane", &nearPlane, 0.01f, 0.001f,
                                              farPlane * 0.5f, "%.3f",
                                              ImGuiSliderFlags_Logarithmic);
-  const bool bFarChanged = ImGui::DragFloat("Far Plane", &farPlane, 1.0f, nearPlane * 2.0f,
+  InspectorWidgetsUI::label("Far Plane");
+  const bool bFarChanged = ImGui::DragFloat("##FarPlane", &farPlane, 1.0f, nearPlane * 2.0f,
                                             1000000.0f, "%.1f", ImGuiSliderFlags_Logarithmic);
   if (bNearChanged || bFarChanged) {
     EditorScene::recordChange(gameObject, "Edit Clip Planes");
     camera.setClipPlanes(nearPlane, farPlane);
   }
 
-  ImGui::Separator();
+  ImGui::SeparatorText("Preview");
   CameraPreviewUI::renderInspectorView(EditorSelection::getSelectedGameObject());
 }
 
@@ -1053,55 +1108,49 @@ InspectorUI::renderCameraComponent(CameraComponent& camera)
  * Changing the animation or the speed is an undo step; scrubbing the time is not, like the
  * Animator's timeline.
  */
-bool
+void
 InspectorUI::renderSpriteAnimatorComponent(SpriteAnimatorComponent& animator)
 {
-  if (!ImGui::CollapsingHeader(ICON_FA_FILM "  Sprite Animator###SpriteAnimator",
-                               ImGuiTreeNodeFlags_DefaultOpen)) {
-    return false;
-  }
   GameObject& gameObject = *animator.getOwner();
-  bool bEnabled = animator.isEnabled();
-  if (ImGui::Checkbox("Enabled##SpriteAnimator", &bEnabled)) {
-    EditorScene::recordChange(gameObject, "Edit Enabled");
-    animator.setEnabled(bEnabled);
-  }
-  ImGui::SameLine();
-  const bool bRemove = ImGui::SmallButton(ICON_FA_TRASH "  Remove##SpriteAnimator");
 
   const SPtr<SpriteAtlasAsset>& atlas = animator.getAtlas();
-  const ANSICHAR* atlasName = "None (drop an atlas)";
-  if (atlas) {
-    atlasName = atlas->getName();
-  }
-  else if (!animator.getAtlasId().isNull()) {
-    atlasName = "Missing atlas";
-  }
-  ImGui::Button(atlasName, ImVec2(-FLT_MIN, 0.0f));
-  if (ImGui::BeginDragDropTarget()) {
-    if (SPtr<SpriteAtlasAsset> dropped = AssetDragDrop::acceptSpriteAtlas()) {
-      EditorScene::recordChange(gameObject, "Set Animator Atlas");
-      animator.setAtlas(dropped);
-    }
-    ImGui::EndDragDropTarget();
-  }
   const SpriteComponent* sprite = gameObject.getComponent<SpriteComponent>();
-  if (sprite && sprite->getAtlas() && sprite->getAtlas() != atlas &&
-      ImGui::SmallButton("Use the Sprite's Atlas")) {
+  const bool bOfferSpriteAtlas = sprite && sprite->getAtlas() && sprite->getAtlas() != atlas;
+  const float useWidth = ImGui::GetFrameHeight();
+  const float spacing = ImGui::GetStyle().ItemInnerSpacing.x;
+  const float rowRight = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+  UUID atlasId = getAssetId(atlas, animator.getAtlasId());
+  const AssetSlotDesc slot{.label = "Atlas",
+                           .typeIds = getAssetTypes<SpriteAtlasAsset>(),
+                           .noneText = "None",
+                           .missingText = "Missing atlas",
+                           .trailingWidth = bOfferSpriteAtlas ? useWidth + spacing : 0.0f};
+  if (InspectorWidgetsUI::assetSlot(slot, atlasId)) {
     EditorScene::recordChange(gameObject, "Set Animator Atlas");
-    animator.setAtlas(sprite->getAtlas());
+    animator.setAtlas(loadAs<SpriteAtlasAsset>(atlasId));
+  }
+  if (bOfferSpriteAtlas) {
+    ImGui::SameLine(0.0f, 0.0f);
+    ImGui::SetCursorScreenPos(ImVec2(rowRight - useWidth, ImGui::GetItemRectMin().y));
+    if (InspectorWidgetsUI::iconButton(ICON_FA_LINK, "Use the Sprite's atlas")) {
+      EditorScene::recordChange(gameObject, "Set Animator Atlas");
+      animator.setAtlas(sprite->getAtlas());
+    }
   }
   if (!atlas) {
-    return bRemove;
+    return;
   }
 
   String animation = animator.getAnimationName();
-  if (SpriteAtlasEditorUI::pickAnimation("Animation", *atlas, animation)) {
+  InspectorWidgetsUI::label("Animation");
+  if (SpriteAtlasEditorUI::pickAnimation("##Animation", *atlas, animation)) {
     EditorScene::recordChange(gameObject, "Set Animation");
     static_cast<void>(animator.play(animation, true));
   }
   bool bPlaying = animator.isPlaying();
-  if (ImGui::Checkbox("Playing", &bPlaying)) {
+  InspectorWidgetsUI::label("Playing",
+                            "Saved with the scene: the animation plays when the scene starts");
+  if (ImGui::Checkbox("##Playing", &bPlaying)) {
     EditorScene::recordChange(gameObject, bPlaying ? "Play Animation" : "Pause Animation");
     if (bPlaying && animator.isFinished()) {
       static_cast<void>(animator.play(animator.getAnimationName(), true));
@@ -1110,7 +1159,6 @@ InspectorUI::renderSpriteAnimatorComponent(SpriteAnimatorComponent& animator)
       animator.setPlaying(bPlaying && !animator.getAnimationName().empty());
     }
   }
-  ImGui::SetItemTooltip("Saved with the scene: the animation plays when the scene starts");
   ImGui::SameLine();
   if (ImGui::SmallButton(ICON_FA_STOP "  Stop")) {
     EditorScene::recordChange(gameObject, "Stop Animation");
@@ -1118,7 +1166,8 @@ InspectorUI::renderSpriteAnimatorComponent(SpriteAnimatorComponent& animator)
   }
 
   float speed = animator.getSpeed();
-  if (ImGui::DragFloat("Speed##SpriteAnimator", &speed, 0.01f, -10.0f, 10.0f, "%.2f")) {
+  InspectorWidgetsUI::label("Speed", "Negative plays backwards");
+  if (ImGui::DragFloat("##Speed", &speed, 0.01f, -10.0f, 10.0f, "%.2f")) {
     EditorScene::recordChange(gameObject, "Edit Animation Speed");
     animator.setSpeed(speed);
   }
@@ -1126,69 +1175,32 @@ InspectorUI::renderSpriteAnimatorComponent(SpriteAnimatorComponent& animator)
   if (index != SpriteAtlas::NOT_FOUND) {
     const float duration = atlas->getAtlas().getAnimations()[index].getDuration();
     float time = animator.getTime();
-    if (ImGui::SliderFloat("Time##SpriteAnimator", &time, 0.0f, duration, "%.2f s")) {
+    InspectorWidgetsUI::label("Time");
+    if (ImGui::SliderFloat("##Time", &time, 0.0f, duration, "%.2f s")) {
       animator.setTime(time);
     }
   }
-  return bRemove;
 }
 
 /*
  */
 void
-InspectorUI::renderAddAnimator(ModelComponent& modelComponent)
-{
-  GameObject& gameObject = *modelComponent.getOwner();
-  const auto addAnimator = [&gameObject](const SPtr<AnimationClipAsset>& clip) {
-    EditorScene::recordChange(gameObject, "Add Animator");
-    gameObject.addComponent<AnimatorComponent>(clip);
-  };
-
-  if (ImGui::Button(ICON_FA_PLUS "  Add Animator", ImVec2(-FLT_MIN, 0.0f))) {
-    addAnimator(nullptr);
-  }
-  ImGui::SetItemTooltip("Animates this model; drop an animation here to add one playing it");
-  if (ImGui::BeginDragDropTarget()) {
-    if (SPtr<AnimationClipAsset> dropped = AssetDragDrop::acceptAnimation()) {
-      addAnimator(dropped);
-    }
-    ImGui::EndDragDropTarget();
-  }
-}
-
-/*
- */
-bool
 InspectorUI::renderAnimatorComponent(AnimatorComponent& animator)
 {
-  if (!ImGui::CollapsingHeader(ICON_FA_FILM "  Animator###Animator",
-                               ImGuiTreeNodeFlags_DefaultOpen)) {
-    return false;
-  }
-
   GameObject& gameObject = *animator.getOwner();
-  bool bEnabled = animator.isEnabled();
-  if (ImGui::Checkbox("Enabled", &bEnabled)) {
-    EditorScene::recordChange(gameObject, "Edit Enabled");
-    animator.setEnabled(bEnabled);
-  }
-  ImGui::SameLine();
-  const bool bRemove = ImGui::SmallButton(ICON_FA_TRASH "  Remove");
 
-  ImGui::TextUnformatted("Graph");
   const SPtr<AnimationGraphAsset>& graphAsset = animator.getGraphAsset();
-  ImGui::Button(graphAsset ? graphAsset->getName() : "None (drop an animation graph)",
-                ImVec2(-FLT_MIN, 0.0f));
-  if (ImGui::BeginDragDropTarget()) {
-    if (SPtr<AnimationGraphAsset> dropped = AssetDragDrop::acceptAnimationGraph()) {
-      EditorScene::recordChange(gameObject, "Set Animation Graph");
-      animator.setGraph(dropped);
-    }
-    ImGui::EndDragDropTarget();
+  UUID graphId = getAssetId(graphAsset, UUID::null());
+  const AssetSlotDesc graphSlot{.label = "Graph",
+                                .typeIds = getAssetTypes<AnimationGraphAsset>(),
+                                .noneText = "None (plays clips)",
+                                .tooltip = "Optional: a state machine that picks the clips"};
+  if (InspectorWidgetsUI::assetSlot(graphSlot, graphId)) {
+    EditorScene::recordChange(gameObject, graphId.isNull() ? "Clear Animation Graph"
+                                                           : "Set Animation Graph");
+    animator.setGraph(loadAs<AnimationGraphAsset>(graphId));
   }
-  if (graphAsset) {
-    const bool bClear = ImGui::SmallButton("Clear Graph");
-    ImGui::SameLine();
+  if (graphAsset && animator.getGraphAsset() == graphAsset) {
     if (EditorScene::isPlaying()) {
       // The Inspector shows the active selected object, which the editor holds shared.
       const SPtr<GameObject>& selected = EditorSelection::getSelectedGameObject();
@@ -1197,14 +1209,7 @@ InspectorUI::renderAnimatorComponent(AnimatorComponent& animator)
         AnimationGraphEditorUI::debugAnimator(selected);
       }
     }
-    else if (ImGui::SmallButton(ICON_FA_PROJECT_DIAGRAM "  Edit Graph")) {
-      AnimationGraphEditorUI::open(graphAsset);
-    }
-    if (bClear) {
-      EditorScene::recordChange(gameObject, "Clear Animation Graph");
-      animator.setGraph(nullptr);
-    }
-    else if (animator.hasGraph() && !animator.getGraphInstance().isBound()) {
+    if (animator.hasGraph() && !animator.getGraphInstance().isBound()) {
       ImGui::TextDisabled("The graph does not run: the object has no model, or the graph "
                           "has errors (see the Animation Graph Editor).");
     }
@@ -1216,16 +1221,15 @@ InspectorUI::renderAnimatorComponent(AnimatorComponent& animator)
     }
   }
 
-  ImGui::TextUnformatted(animator.hasGraph() ? "Clip over the graph" : "Clip");
   const SPtr<AnimationClipAsset>& clipAsset = animator.getClipAsset();
-  ImGui::Button(clipAsset ? clipAsset->getName() : "None (drop an animation)",
-                ImVec2(-FLT_MIN, 0.0f));
-  if (ImGui::BeginDragDropTarget()) {
-    if (SPtr<AnimationClipAsset> dropped = AssetDragDrop::acceptAnimation()) {
-      EditorScene::recordChange(gameObject, "Set Animation");
-      animator.play(dropped);
-    }
-    ImGui::EndDragDropTarget();
+  UUID clipId = getAssetId(clipAsset, UUID::null());
+  const AssetSlotDesc clipSlot{.label = animator.hasGraph() ? "Clip Over Graph" : "Clip",
+                               .typeIds = getAssetTypes<AnimationClipAsset>(),
+                               .noneText = "None"};
+  if (InspectorWidgetsUI::assetSlot(clipSlot, clipId)) {
+    EditorScene::recordChange(gameObject, clipId.isNull() ? "Clear Animation"
+                                                          : "Set Animation");
+    animator.play(loadAs<AnimationClipAsset>(clipId));
   }
 
   const ModelComponent* model = gameObject.getComponent<ModelComponent>();
@@ -1233,19 +1237,11 @@ InspectorUI::renderAnimatorComponent(AnimatorComponent& animator)
     ImGui::TextDisabled("Needs a whole model on this object.");
   }
   if (animator.getClip()) {
-    if (ImGui::SmallButton("Clear")) {
-      EditorScene::recordChange(gameObject, "Clear Animation");
-      animator.play(nullptr);
+    if (model && model->isWholeModel() && !animator.hasBoundTracks()) {
+      ImGui::TextDisabled("No node of this model has the name of a track.");
     }
-    else {
-      if (model && model->isWholeModel() && !animator.hasBoundTracks()) {
-        ImGui::TextDisabled("No node of this model has the name of a track.");
-      }
-      AnimationTimelineUI::render(animator, true);
-    }
+    AnimationTimelineUI::render(animator, true);
   }
-
-  return bRemove;
 }
 
 /*
@@ -1258,7 +1254,8 @@ InspectorUI::renderAnimationGraphState(AnimationGraphInstance& instance)
   for (uint32 l = 0; l < layers.size(); ++l) {
     const AnimationLayer& layer = layers[l];
     const AnimationState& state = layer.states[instance.getCurrentState(l)];
-    ImGui::TextDisabled("%s: %s%s, time %.2f", layer.name.c_str(), state.name.c_str(),
+    InspectorWidgetsUI::label(layer.name.c_str());
+    ImGui::TextDisabled("%s%s, time %.2f", state.name.c_str(),
                         instance.isInTransition(l) ? " (fading in)" : "",
                         instance.getStateTime(l));
   }
@@ -1272,30 +1269,31 @@ InspectorUI::renderAnimationGraphState(AnimationGraphInstance& instance)
   for (uint32 i = 0; i < parameters.size(); ++i) {
     const AnimationParameter& parameter = parameters[i];
     ImGui::PushID(static_cast<int32>(i));
+    InspectorWidgetsUI::label(parameter.name.c_str());
     switch (parameter.type) {
     case AnimationParameterType::Float: {
       float value = instance.getFloat(i);
-      if (ImGui::DragFloat(parameter.name.c_str(), &value, 0.05f)) {
+      if (ImGui::DragFloat("##value", &value, 0.05f)) {
         instance.setFloat(i, value);
       }
       break;
     }
     case AnimationParameterType::Int: {
       int32 value = instance.getInt(i);
-      if (ImGui::DragInt(parameter.name.c_str(), &value)) {
+      if (ImGui::DragInt("##value", &value)) {
         instance.setInt(i, value);
       }
       break;
     }
     case AnimationParameterType::Bool: {
       bool bValue = instance.getBool(i);
-      if (ImGui::Checkbox(parameter.name.c_str(), &bValue)) {
+      if (ImGui::Checkbox("##value", &bValue)) {
         instance.setBool(i, bValue);
       }
       break;
     }
     case AnimationParameterType::Trigger:
-      if (ImGui::Button(parameter.name.c_str())) {
+      if (ImGui::Button("Fire")) {
         instance.setTrigger(i);
       }
       if (instance.getBool(i)) {
@@ -1305,45 +1303,6 @@ InspectorUI::renderAnimationGraphState(AnimationGraphInstance& instance)
       break;
     }
     ImGui::PopID();
-  }
-  ImGui::TreePop();
-}
-
-/*
- */
-void
-InspectorUI::renderMaterialSlot(ModelComponent& modelComponent, uint32 slot)
-{
-  const ModelMaterialSlot& modelSlot = modelComponent.getModel()->getMaterialSlots()[slot];
-  if (!ImGui::TreeNodeEx("##slot", ImGuiTreeNodeFlags_DefaultOpen, "%s",
-                         modelSlot.name.c_str())) {
-    return;
-  }
-
-  // Dropping a material replaces it on this object only.
-  const SPtr<MaterialInterfaceAsset>& material = modelComponent.getMaterial(slot);
-  const bool bOverride = modelComponent.getMaterialOverride(slot) != nullptr;
-  ImGui::Button(material ? material->getName() : "None (drop a material)",
-                ImVec2(-FLT_MIN, 0.0f));
-  if (ImGui::BeginDragDropTarget()) {
-    if (SPtr<MaterialInterfaceAsset> dropped = AssetDragDrop::acceptMaterial()) {
-      EditorScene::recordChange(*modelComponent.getOwner(), "Set Material");
-      modelComponent.setMaterial(slot, dropped);
-    }
-    ImGui::EndDragDropTarget();
-  }
-  if (bOverride) {
-    ImGui::TextDisabled("Only on this object");
-    ImGui::SameLine();
-    if (ImGui::SmallButton("Use model's")) {
-      EditorScene::recordChange(*modelComponent.getOwner(), "Clear Material");
-      modelComponent.setMaterial(slot, nullptr);
-    }
-  }
-
-  // Editing the material changes the shared asset, so every object that uses it follows.
-  if (material) {
-    MaterialEditorUI::render(material);
   }
   ImGui::TreePop();
 }

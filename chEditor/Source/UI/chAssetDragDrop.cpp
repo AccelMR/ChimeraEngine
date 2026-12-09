@@ -16,6 +16,7 @@
 #include <cstring>
 #include <type_traits>
 
+#include "chAlgorithm.h"
 #include "chAnimatorComponent.h"
 #include "chAssetManager.h"
 #include "chEditorScene.h"
@@ -228,6 +229,38 @@ AssetDragDrop::peekAnyAsset()
       std::memcpy(&uuid, dragged->Data, sizeof(UUID));
       return AssetManager::instance().getAsset(uuid);
     }
+  }
+  return nullptr;
+}
+
+/*
+ */
+SPtr<IAsset>
+AssetDragDrop::acceptAssetOfTypes(Span<const UUID> typeIds)
+{
+  const ImGuiPayload* dragged = ImGui::GetDragDropPayload();
+  if (!dragged || dragged->DataSize != static_cast<int32>(sizeof(UUID))) {
+    return nullptr;
+  }
+  for (const ANSICHAR* payloadName : kAssetPayloads) {
+    if (!dragged->IsDataType(payloadName)) {
+      continue;
+    }
+    UUID uuid;
+    std::memcpy(&uuid, dragged->Data, sizeof(UUID));
+    AssetManager& assetManager = AssetManager::instance();
+    const SPtr<IAsset> asset = assetManager.getAsset(uuid);
+    if (!asset || !Algorithm::contains(typeIds, asset->getAssetTypeId())) {
+      return nullptr;
+    }
+    if (!ImGui::AcceptDragDropPayload(payloadName)) {
+      return nullptr;
+    }
+    if (!assetManager.syncLoadAsset(asset)) {
+      CH_LOG_ERROR(AssetDragDropLog, "Failed to load asset: {0}", asset->getName());
+      return nullptr;
+    }
+    return asset;
   }
   return nullptr;
 }

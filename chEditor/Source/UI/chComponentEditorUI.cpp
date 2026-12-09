@@ -8,13 +8,12 @@
 /************************************************************************/
 #include "chComponentEditorUI.h"
 
-#include "chAlgorithm.h"
 #include "chComponentEditor.h"
+#include "chComponentSectionUI.h"
 #include "chEditorScene.h"
 #include "chGameObject.h"
 #include "chKeyCurveWidgetsUI.h"
 #include "chPropertyWidgetsUI.h"
-#include "chStringUtils.h"
 
 #include "imgui.h"
 
@@ -22,8 +21,6 @@
 
 namespace chEngineSDK {
 namespace {
-// Typed into by the Add Component popup.
-ANSICHAR g_search[64] = "";
 // The keys of the gradient or curve being drawn, reused so drawing them does not allocate.
 Vector<GradientKey> g_gradientKeys;
 Vector<CurveKey> g_curveKeys;
@@ -35,19 +32,10 @@ getCustomSections()
   return sections;
 }
 
-/*
- * The header of each type, made once so drawing it does not build a string every frame.
- */
-const String&
-getHeaderLabel(const ComponentEditorDesc& desc)
+const ANSICHAR*
+tooltipOrNull(const String& tooltip)
 {
-  static UnorderedMap<UUID, String> labels;
-  auto [it, bInserted] = labels.try_emplace(desc.typeId);
-  if (bInserted) {
-    it->second = ICON_FA_PUZZLE_PIECE "  ";
-    it->second += desc.displayName;
-  }
-  return it->second;
+  return tooltip.empty() ? nullptr : tooltip.c_str();
 }
 
 void
@@ -95,12 +83,12 @@ renderList(Component& component, const ComponentEditorEntry& entry)
                                         .minimum = field.minimum,
                                         .maximum = field.maximum,
                                         .widget = field.widget,
-                                        .names = field.names};
+                                        .names = field.names,
+                                        .tooltip = tooltipOrNull(field.tooltip)};
         if (PropertyWidgetsUI::render(widget, value, owner)) {
           EditorScene::recordChange(owner, "Edit " + field.label);
           field.setter(component, i, value);
         }
-        renderTooltip(field.tooltip);
         ImGui::PopID();
       }
       ImGui::TreePop();
@@ -123,22 +111,10 @@ renderList(Component& component, const ComponentEditorEntry& entry)
 /*
  * True when Remove was clicked.
  */
-bool
-renderSection(Component& component, const ComponentEditorDesc& desc)
+void
+renderEntries(Component& component, const ComponentEditorDesc& desc)
 {
-  if (!ImGui::CollapsingHeader(getHeaderLabel(desc).c_str(), ImGuiTreeNodeFlags_DefaultOpen)) {
-    return false;
-  }
   GameObject& owner = *component.getOwner();
-
-  bool bEnabled = component.isEnabled();
-  if (ImGui::Checkbox("Enabled", &bEnabled)) {
-    EditorScene::recordChange(owner, "Edit Enabled");
-    component.setEnabled(bEnabled);
-  }
-  ImGui::SameLine();
-  const bool bRemove = ImGui::SmallButton(ICON_FA_TRASH "  Remove");
-
   for (const ComponentEditorEntry& entry : desc.entries) {
     ImGui::PushID(&entry);
     switch (entry.kind) {
@@ -161,12 +137,12 @@ renderSection(Component& component, const ComponentEditorDesc& desc)
                                       .minimum = entry.minimum,
                                       .maximum = entry.maximum,
                                       .widget = entry.widget,
-                                      .names = entry.names};
+                                      .names = entry.names,
+                                      .tooltip = tooltipOrNull(entry.tooltip)};
       if (PropertyWidgetsUI::render(widget, value, owner)) {
         EditorScene::recordChange(owner, "Edit " + entry.label);
         entry.setter(component, value);
       }
-      renderTooltip(entry.tooltip);
       break;
     }
     case ComponentEditorEntryKind::Gradient: {
@@ -202,33 +178,23 @@ renderSection(Component& component, const ComponentEditorDesc& desc)
   if (const auto it = sections.find(desc.typeId); it != sections.end()) {
     it->second(component);
   }
-  return bRemove;
 }
 } // namespace
 
 /*
  */
-void
-ComponentEditorUI::renderComponents(GameObject& gameObject)
+bool
+ComponentEditorUI::renderComponent(Component& component)
 {
-  Component* toRemove = nullptr;
-  for (const UniquePtr<Component>& component : gameObject.getComponents()) {
-    const ComponentEditorDesc* desc = ComponentEditorRegister::find(component->getTypeId());
-    if (!desc) {
-      continue;
-    }
-    ImGui::PushID(component.get());
-    if (renderSection(*component, *desc)) {
-      toRemove = component.get();
-    }
-    ImGui::PopID();
+  const ComponentEditorDesc* desc = ComponentEditorRegister::find(component.getTypeId());
+  if (!desc) {
+    return false;
   }
-  // After the loop, which walks the list the removal changes.
-  if (toRemove) {
-    const ComponentEditorDesc* desc = ComponentEditorRegister::find(toRemove->getTypeId());
-    EditorScene::recordChange(gameObject, "Remove " + desc->displayName);
-    gameObject.removeComponent(*toRemove);
+  if (ComponentSectionUI::begin(component, ICON_FA_PUZZLE_PIECE, desc->displayName.c_str())) {
+    renderEntries(component, *desc);
+    ComponentSectionUI::end();
   }
+  return true;
 }
 
 /*
@@ -237,83 +203,6 @@ void
 ComponentEditorUI::setCustomSection(const UUID& typeId, ComponentSectionFunction function)
 {
   getCustomSections()[typeId] = function;
-}
-
-/*
- */
-void
-ComponentEditorUI::renderAddComponent(GameObject& gameObject)
-{
-  const Vector<UniquePtr<ComponentEditorDesc>>& descriptions =
-      ComponentEditorRegister::getAll();
-  if (descriptions.empty()) {
-    return;
-  }
-
-  ImGui::Spacing();
-  if (ImGui::Button(ICON_FA_PLUS "  Add Component", ImVec2(-FLT_MIN, 0.0f))) {
-    g_search[0] = '\0';
-    ImGui::OpenPopup("AddComponent");
-  }
-  ImGui::SetItemTooltip("Components of the plugins the project enables");
-  if (!ImGui::BeginPopup("AddComponent")) {
-    return;
-  }
-
-  if (ImGui::IsWindowAppearing()) {
-    ImGui::SetKeyboardFocusHere();
-  }
-  ImGui::InputTextWithHint("##search", ICON_FA_SEARCH "  Search", g_search, sizeof(g_search));
-  const StringView search(g_search);
-
-  // Grouped by category in the order the first type of each was added.
-  const ComponentEditorDesc* picked = nullptr;
-  bool bAnyShown = false;
-  for (SIZE_T first = 0; first < descriptions.size(); ++first) {
-    const String& category = descriptions[first]->category;
-    bool bNewCategory = true;
-    for (SIZE_T earlier = 0; earlier < first && bNewCategory; ++earlier) {
-      bNewCategory = descriptions[earlier]->category != category;
-    }
-    if (!bNewCategory) {
-      continue;
-    }
-
-    bool bHeaderShown = false;
-    for (SIZE_T i = first; i < descriptions.size(); ++i) {
-      const ComponentEditorDesc& desc = *descriptions[i];
-      if (desc.category != category
-          || (!search.empty() && !StringUtils::containsIgnoreCase(desc.displayName, search))) {
-        continue;
-      }
-      if (!bHeaderShown) {
-        ImGui::SeparatorText(category.c_str());
-        bHeaderShown = true;
-      }
-      bAnyShown = true;
-      const bool bPresent = Algorithm::containsIf(
-          gameObject.getComponents(), [&desc](const UniquePtr<Component>& component) {
-            return component->getTypeId() == desc.typeId;
-          });
-      ImGui::BeginDisabled(bPresent && !desc.bAllowMultiple);
-      if (ImGui::Selectable(desc.displayName.c_str())) {
-        picked = &desc;
-      }
-      ImGui::EndDisabled();
-      if (bPresent && !desc.bAllowMultiple) {
-        ImGui::SetItemTooltip("The object has one already");
-      }
-    }
-  }
-  if (!bAnyShown) {
-    ImGui::TextDisabled("Nothing matches");
-  }
-  ImGui::EndPopup();
-
-  if (picked) {
-    EditorScene::recordChange(gameObject, "Add " + picked->displayName);
-    static_cast<void>(gameObject.addComponentByType(picked->typeId));
-  }
 }
 
 } // namespace chEngineSDK
