@@ -559,7 +559,6 @@ EditorApplication::initializeEditorComponents() {
   m_viewportTools = chMakeUnique<ViewportTools>(*m_editorCamera);
   m_sceneGraphUI->setEditorCamera(m_editorCamera.get());
   m_sceneGraphUI->setContentBrowser(m_contentAssetUI.get());
-  m_outputLogUI->updateAvailableCategories();
 
   CH_LOG_INFO(EditorApp, "Editor components initialized successfully.");
 }
@@ -627,11 +626,6 @@ EditorApplication::bindEvents()
         EditorSelection::selectAll(*EditorScene::getScene(),
                                    EditorScene::getPrefabRoot().get());
       }
-    }
-
-    if (event.key == InputKey::F5) {
-      CH_LOG_DEBUG(EditorApp, "Ctrl+F5 pressed, reloading the current document.");
-      m_outputLogUI->updateAvailableCategories();
     }
   });
 

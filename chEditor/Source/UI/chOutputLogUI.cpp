@@ -9,12 +9,16 @@
 #include "chOutputLogUI.h"
 
 #include "chAlgorithm.h"
+#include "chConsoleVariable.h"
+#include "chEngineConfig.h"
+#include "chHash.h"
 #include "chMath.h"
+#include "chPath.h"
 #include "chStringUtils.h"
+#include "chUIHelpers.h"
 
 #if USING(CH_CONSOLE)
 #include "chConsole.h"
-#include "chConsoleVariable.h"
 #include "chInputManager.h"
 #endif // USING(CH_CONSOLE)
 
@@ -23,10 +27,43 @@
 #include "../../Content/Fonts/IconsFontAwsome5.h"
 
 namespace chEngineSDK {
+using namespace chEngineSDK::chUIHelpers;
 
 CH_LOG_DECLARE_STATIC(OutputLogUILog, All);
 
 namespace {
+
+ConsoleVariable<int32> g_cvarMaxEntries(
+    "Editor.OutputLogMaxEntries",
+    10000,
+    "Log entries the Output Log keeps, 100 to 100000; older ones leave it (the log file keeps "
+    "them all).");
+ConsoleVariable<int32> g_cvarLevels(
+    "Editor.OutputLogLevels",
+    63,
+    "Verbosities the Output Log shows, one bit per level: 1 plain, 2 fatal, 4 error, "
+    "8 warning, 16 info, 32 debug.");
+ConsoleVariable<String> g_cvarHiddenCategories(
+    "Editor.OutputLogHiddenCategories",
+    "",
+    "Log categories the Output Log hides, separated by commas.");
+ConsoleVariable<bool> g_cvarCollapse(
+    "Editor.OutputLogCollapse",
+    false,
+    "The Output Log shows repeated messages once, with how many times they came.");
+
+constexpr int32 kMinEntries = 100;
+constexpr int32 kMaxEntries = 100000;
+constexpr uint32 kAllLevels = 0x3F;
+
+NODISCARD constexpr uint32
+getLevelBit(LogVerbosity verbosity) noexcept
+{
+  return 1u << static_cast<uint32>(verbosity);
+}
+
+constexpr uint32 kErrorBits = getLevelBit(LogVerbosity::Fatal) |
+                              getLevelBit(LogVerbosity::Error);
 
 NODISCARD ImVec4
 getVerbosityColor(LogVerbosity verbosity) noexcept
@@ -51,19 +88,104 @@ NODISCARD const ANSICHAR*
 getVerbosityIcon(LogVerbosity verbosity) noexcept
 {
   switch (verbosity) {
-  case LogVerbosity::Debug:
-    return "DBG";
-  case LogVerbosity::Info:
-    return "INF";
-  case LogVerbosity::Warning:
-    return "WRN";
-  case LogVerbosity::Error:
-    return "ERR";
   case LogVerbosity::Fatal:
-    return "FTL";
+    return ICON_FA_SKULL;
+  case LogVerbosity::Error:
+    return ICON_FA_TIMES_CIRCLE;
+  case LogVerbosity::Warning:
+    return ICON_FA_EXCLAMATION_TRIANGLE;
+  case LogVerbosity::Debug:
+    return ICON_FA_BUG;
   default:
-    return "UNK";
+    return ICON_FA_INFO_CIRCLE;
   }
+}
+
+NODISCARD const ANSICHAR*
+getLevelName(LogVerbosity verbosity) noexcept
+{
+  switch (verbosity) {
+  case LogVerbosity::Fatal:
+    return "Fatal";
+  case LogVerbosity::Error:
+    return "Error";
+  case LogVerbosity::Warning:
+    return "Warning";
+  case LogVerbosity::Info:
+    return "Info";
+  case LogVerbosity::Debug:
+    return "Debug";
+  default:
+    return "Log";
+  }
+}
+
+// Only problems get a colored row, so they stand out of the rest of the log.
+NODISCARD bool
+isProblem(LogVerbosity verbosity) noexcept
+{
+  return verbosity == LogVerbosity::Fatal || verbosity == LogVerbosity::Error ||
+         verbosity == LogVerbosity::Warning;
+}
+
+// The date is the same for the whole session, so rows show the time of day only.
+NODISCARD const ANSICHAR*
+getTimeOfDay(const ANSICHAR* timestamp) noexcept
+{
+  constexpr SIZE_T kDateLength = 11; // "YYYY-MM-DD "
+  for (SIZE_T i = 0; i < kDateLength; ++i) {
+    if (timestamp[i] == '\0') {
+      return timestamp;
+    }
+  }
+  return timestamp + kDateLength;
+}
+
+NODISCARD String
+makeEntryLine(const LogBufferEntry& entry)
+{
+  String line = StringUtils::format("[{0}] [{1}] [{2}] {3}", entry.timestamp,
+                                    getLevelName(entry.verbosity), entry.category,
+                                    entry.message);
+  if (!entry.sourceFile.empty()) {
+    line += StringUtils::format(" ({0}:{1})", entry.sourceFile, entry.sourceLine);
+  }
+  return line;
+}
+
+NODISCARD uint64
+hashGroup(const LogBufferEntry& entry) noexcept
+{
+  uint64 hash = HashUtils::hashBytes(reinterpret_cast<const uint8*>(entry.message.data()),
+                                     entry.message.size());
+  hash = HashUtils::hashBytes(reinterpret_cast<const uint8*>(entry.category.data()),
+                              entry.category.size(), hash);
+  return HashUtils::combine(hash, entry.verbosity);
+}
+
+// Labels built at run time go into stack buffers, so drawing them allocates nothing.
+template<SIZE_T N>
+void
+appendText(ANSICHAR (&out)[N], SIZE_T& used, StringView text) noexcept
+{
+  for (const ANSICHAR c : text) {
+    if (used + 1 < N) {
+      out[used++] = c;
+    }
+  }
+  out[used] = '\0';
+}
+
+NODISCARD float
+getButtonWidth(const ANSICHAR* label)
+{
+  return ImGui::CalcTextSize(label, nullptr, true).x + ImGui::GetStyle().FramePadding.x * 2.0f;
+}
+
+void
+saveSetting(StringView key, StringView value)
+{
+  EngineConfig::setUserValue("Editor", "Editor", key, value);
 }
 
 } // namespace
@@ -75,8 +197,17 @@ OutputLogUI::OutputLogUI()
        [this](const SPtr<const LogBufferEntry>& entry) { addLogEntry(entry); },
        true))
 {
-  m_entries.reserve(m_maxLogEntries);
-  m_filteredSequences.reserve(m_maxLogEntries);
+  m_levelMask = static_cast<uint32>(g_cvarLevels.get()) & kAllLevels;
+  for (const String& category : StringUtils::splitString(g_cvarHiddenCategories.get(), ',')) {
+    String name = StringUtils::trim(category);
+    if (!name.empty()) {
+      m_hiddenCategories.insert(std::move(name));
+    }
+  }
+  m_bCollapse = g_cvarCollapse.get();
+  setMaxLogEntries(
+      static_cast<uint32>(Math::clamp(g_cvarMaxEntries.get(), kMinEntries, kMaxEntries)));
+
 #if USING(CH_CONSOLE)
   m_clearCommand = chMakeUnique<ConsoleCommand>(
       "clear", "", "Clears the lines of the console it is typed in.",
@@ -97,6 +228,11 @@ OutputLogUI::~OutputLogUI()
 void
 OutputLogUI::renderOutputLogUI()
 {
+  const uint32 maxEntries =
+      static_cast<uint32>(Math::clamp(g_cvarMaxEntries.get(), kMinEntries, kMaxEntries));
+  if (maxEntries != m_maxLogEntries) {
+    setMaxLogEntries(maxEntries);
+  }
   // Flushed even while hidden so the queue does not keep growing.
   flushPendingEntries();
 
@@ -121,8 +257,8 @@ OutputLogUI::renderOutputLogUI()
     return;
   }
 
-  renderFilterControls();
-  ImGui::Separator();
+  handleShortcuts();
+  renderToolbar();
   renderLogEntries();
 
   ImGui::End();
@@ -131,127 +267,270 @@ OutputLogUI::renderOutputLogUI()
 /*
  */
 void
-OutputLogUI::renderFilterControls()
+OutputLogUI::handleShortcuts()
 {
-  enum class ComboAction
-  {
-    RenderCheckboxes = -1,
-    None = 0,
-    All = 1
-  };
-
-  bool filterChanged = false;
-
-  auto renderCombo = [&](const ANSICHAR* label,
-                         const ANSICHAR* comboId,
-                         const ANSICHAR* comboName,
-                         auto renderContent) {
-    ImGui::Text("%s:", label);
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(150.0f);
-    if (ImGui::BeginCombo(comboId, comboName)) {
-      if (ImGui::Button("All")) {
-        renderContent(ComboAction::All);
-        filterChanged = true;
-      }
-      ImGui::SameLine();
-      if (ImGui::Button("None")) {
-        renderContent(ComboAction::None);
-        filterChanged = true;
-      }
-      ImGui::Separator();
-
-      renderContent(ComboAction::RenderCheckboxes);
-      ImGui::EndCombo();
-    }
-  };
-
-  const bool bAllCategoriesOn =
-      m_filter.enabledCategories.size() == m_availableCategories.size();
-  const bool bAllCategoriesOff = m_filter.enabledCategories.empty();
-  const ANSICHAR* categoryComboName =
-      bAllCategoriesOn ? "All" : (bAllCategoriesOff ? "None" : "Mixed");
-
-  const bool bAllVerbosityOn = m_filter.showDebug && m_filter.showInfo &&
-                               m_filter.showWarning && m_filter.showError &&
-                               m_filter.showFatal;
-  const bool bAllVerbosityOff = !(m_filter.showDebug || m_filter.showInfo ||
-                                  m_filter.showWarning || m_filter.showError ||
-                                  m_filter.showFatal);
-  const ANSICHAR* verbosityComboName =
-      bAllVerbosityOn ? "All" : (bAllVerbosityOff ? "None" : "Mixed");
-
-  renderCombo("Categories", "##CategoryCombo", categoryComboName, [&](ComboAction action) {
-    if (action == ComboAction::All) {
-      for (const auto& category : m_availableCategories) {
-        m_filter.enabledCategories.insert(category);
-      }
-    }
-    else if (action == ComboAction::None) {
-      m_filter.enabledCategories.clear();
-    }
-    else {
-      for (const auto& category : m_availableCategories) {
-        bool isEnabled = m_filter.enabledCategories.count(category) > 0;
-        if (ImGui::Checkbox(category.c_str(), &isEnabled)) {
-          if (isEnabled) {
-            m_filter.enabledCategories.insert(category);
-          }
-          else {
-            m_filter.enabledCategories.erase(category);
-          }
-          filterChanged = true;
-        }
-      }
-    }
-  });
-
-  ImGui::SameLine();
-
-  renderCombo("Verbosity", "##VerbosityCombo", verbosityComboName, [&](ComboAction action) {
-    static const ANSICHAR* labels[] = {"Debug", "Info", "Warning", "Error", "Fatal"};
-    bool* levels[] = {&m_filter.showDebug, &m_filter.showInfo, &m_filter.showWarning,
-                      &m_filter.showError, &m_filter.showFatal};
-    static constexpr SIZE_T numLevels = sizeof(labels) / sizeof(labels[0]);
-
-    if (action == ComboAction::All) {
-      for (SIZE_T i = 0; i < numLevels; ++i) {
-        *levels[i] = true;
-      }
-    }
-    else if (action == ComboAction::None) {
-      for (SIZE_T i = 0; i < numLevels; ++i) {
-        *levels[i] = false;
-      }
-    }
-    else {
-      for (SIZE_T i = 0; i < numLevels; ++i) {
-        if (ImGui::Checkbox(labels[i], levels[i])) {
-          filterChanged = true;
-        }
-      }
-    }
-  });
-
-  if (ImGui::InputTextWithHint("##search", "Search logs...", m_searchBuffer,
-                               sizeof(m_searchBuffer))) {
-    m_filter.searchText = m_searchBuffer;
-    filterChanged = true;
+  const ImGuiIO& io = ImGui::GetIO();
+  if (!io.KeyCtrl || !ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) {
+    return;
   }
-
-  ImGui::SameLine();
-  if (ImGui::Checkbox("Auto-scroll", &m_autoScroll) && m_autoScroll) {
-    m_needsScrollToBottom = true;
+  if (ImGui::IsKeyPressed(ImGuiKey_F, false)) {
+    m_bFocusSearch = true;
   }
-
-  ImGui::SameLine();
-  if (ImGui::Button("Clear")) {
+  else if (ImGui::IsKeyPressed(ImGuiKey_L, false) && !io.WantTextInput) {
     clearLog();
   }
+}
 
-  if (filterChanged) {
-    m_needsFilterUpdate = true;
+/*
+ */
+void
+OutputLogUI::renderToolbar()
+{
+  const uint32 errorCount = m_levelCounts[static_cast<SIZE_T>(LogVerbosity::Fatal)] +
+                            m_levelCounts[static_cast<SIZE_T>(LogVerbosity::Error)];
+  renderLevelButton(ICON_FA_TIMES_CIRCLE, kErrorBits, errorCount,
+                    getVerbosityColor(LogVerbosity::Fatal), "Errors");
+  ImGui::SameLine();
+  renderLevelButton(ICON_FA_EXCLAMATION_TRIANGLE, getLevelBit(LogVerbosity::Warning),
+                    m_levelCounts[static_cast<SIZE_T>(LogVerbosity::Warning)],
+                    getVerbosityColor(LogVerbosity::Warning), "Warnings");
+  ImGui::SameLine();
+  renderLevelButton(ICON_FA_INFO_CIRCLE, getLevelBit(LogVerbosity::Info),
+                    m_levelCounts[static_cast<SIZE_T>(LogVerbosity::Info)],
+                    getVerbosityColor(LogVerbosity::Info), "Info");
+  ImGui::SameLine();
+  renderLevelButton(ICON_FA_BUG, getLevelBit(LogVerbosity::Debug),
+                    m_levelCounts[static_cast<SIZE_T>(LogVerbosity::Debug)],
+                    getVerbosityColor(LogVerbosity::Debug), "Debug");
+
+  const ImGuiStyle& style = ImGui::GetStyle();
+  ImGui::SameLine(0.0f, style.ItemSpacing.x * 3.0f);
+  renderCategoryFilter();
+
+  // The search takes what the buttons on the right leave.
+  ImGui::SameLine();
+  const float rightWidth = getButtonWidth(ICON_FA_TRASH_ALT) + getButtonWidth(ICON_FA_COG) +
+                           style.ItemSpacing.x * 2.0f;
+  ImGui::SetNextItemWidth(
+      Math::max(ImGui::GetContentRegionAvail().x - rightWidth, ImGui::GetFontSize() * 6.0f));
+  if (m_bFocusSearch) {
+    ImGui::SetKeyboardFocusHere();
+    m_bFocusSearch = false;
   }
+  if (ImGui::InputTextWithHint("##search", ICON_FA_SEARCH "  Search (Ctrl+F)", m_searchBuffer,
+                               sizeof(m_searchBuffer), ImGuiInputTextFlags_EscapeClearsAll)) {
+    onFilterChanged();
+  }
+  ImGui::SetItemTooltip("Messages and categories that contain the text; Esc clears it.");
+
+  ImGui::SameLine();
+  if (ImGui::Button(ICON_FA_TRASH_ALT)) {
+    clearLog();
+  }
+  ImGui::SetItemTooltip("Clear (Ctrl+L)");
+
+  ImGui::SameLine();
+  renderSettings();
+}
+
+/*
+ */
+void
+OutputLogUI::renderLevelButton(const ANSICHAR* icon,
+                               uint32 levelBits,
+                               uint32 count,
+                               const ImVec4& color,
+                               const ANSICHAR* tooltip)
+{
+  const bool bShown = (m_levelMask & levelBits) == levelBits;
+
+  ANSICHAR number[StringUtils::MAX_INTEGER_CHARS];
+  ANSICHAR label[48];
+  SIZE_T used = 0;
+  appendText(label, used, icon);
+  appendText(label, used, " ");
+  appendText(label, used, StringUtils::toChars(number, count));
+  appendText(label, used, "##");
+  appendText(label, used, tooltip);
+
+  // Shown levels look like buttons in their color; hidden ones fade into the bar.
+  if (!bShown) {
+    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+  }
+  ImGui::PushStyleColor(ImGuiCol_Text, bShown && count > 0
+                                           ? color
+                                           : ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+  if (ImGui::Button(label)) {
+    if (bShown) {
+      m_levelMask &= ~levelBits;
+    }
+    else {
+      m_levelMask |= levelBits;
+    }
+    onFilterChanged();
+    saveFilters();
+  }
+  ImGui::PopStyleColor(bShown ? 1 : 2);
+  ImGui::SetItemTooltip("%s: %s", tooltip, bShown ? "shown, click to hide" : "hidden");
+}
+
+/*
+ */
+void
+OutputLogUI::renderCategoryFilter()
+{
+  const bool bAnyHidden = !m_hiddenCategories.empty();
+  ANSICHAR label[64];
+  SIZE_T used = 0;
+  appendText(label, used, ICON_FA_TAGS "  Categories");
+  if (bAnyHidden) {
+    ANSICHAR number[StringUtils::MAX_INTEGER_CHARS];
+    appendText(label, used, " (");
+    appendText(label, used,
+               StringUtils::toChars(number, static_cast<uint32>(m_hiddenCategories.size())));
+    appendText(label, used, " hidden)");
+  }
+  appendText(label, used, "##Categories");
+
+  if (bAnyHidden) {
+    ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_HeaderActive));
+  }
+  if (ImGui::Button(label)) {
+    ImGui::OpenPopup("CategoryFilter");
+  }
+  if (bAnyHidden) {
+    ImGui::PopStyleColor();
+  }
+
+  if (!ImGui::BeginPopup("CategoryFilter")) {
+    return;
+  }
+  const float fontSize = ImGui::GetFontSize();
+  if (ImGui::IsWindowAppearing()) {
+    ImGui::SetKeyboardFocusHere();
+  }
+  ImGui::SetNextItemWidth(fontSize * 16.0f);
+  ImGui::InputTextWithHint("##CategorySearch", ICON_FA_SEARCH "  Find a category",
+                           m_categorySearch, sizeof(m_categorySearch),
+                           ImGuiInputTextFlags_EscapeClearsAll);
+  if (ImGui::SmallButton("Show All")) {
+    m_hiddenCategories.clear();
+    onFilterChanged();
+    saveFilters();
+  }
+  ImGui::SameLine();
+  if (ImGui::SmallButton("Hide All")) {
+    for (const auto& [category, count] : m_categoryCounts) {
+      m_hiddenCategories.insert(category);
+    }
+    onFilterChanged();
+    saveFilters();
+  }
+  ImGui::Separator();
+
+  const float listHeight = Math::min(static_cast<float>(m_categoryCounts.size()) *
+                                         ImGui::GetFrameHeightWithSpacing(),
+                                     fontSize * 20.0f);
+  ImGui::BeginChild("CategoryList", ImVec2(fontSize * 16.0f, listHeight));
+  for (const auto& [category, count] : m_categoryCounts) {
+    if (!StringUtils::containsIgnoreCase(category, m_categorySearch)) {
+      continue;
+    }
+    bool bShown = m_hiddenCategories.find(category) == m_hiddenCategories.end();
+    if (ImGui::Checkbox(category.c_str(), &bShown)) {
+      setCategoryHidden(category, !bShown);
+    }
+    ImGui::SameLine(fontSize * 13.0f);
+    ImGui::TextDisabled("%u", count);
+  }
+  ImGui::EndChild();
+  ImGui::EndPopup();
+}
+
+/*
+ */
+void
+OutputLogUI::renderSettings()
+{
+  if (ImGui::Button(ICON_FA_COG "##LogSettings")) {
+    ImGui::OpenPopup("LogSettings");
+  }
+  ImGui::SetItemTooltip("Output Log settings");
+  if (!ImGui::BeginPopup("LogSettings")) {
+    return;
+  }
+
+  if (ImGui::Checkbox("Collapse repeated messages", &m_bCollapse)) {
+    g_cvarCollapse.set(m_bCollapse, ConsoleVariableSource::Console);
+    saveSetting("OutputLogCollapse", m_bCollapse ? "true" : "false");
+    onFilterChanged();
+  }
+  ImGui::SetItemTooltip("%s", g_cvarCollapse.getHelp().c_str());
+
+  int32 maxEntries = static_cast<int32>(m_maxLogEntries);
+  ImGui::SetNextItemWidth(ImGui::GetFontSize() * 8.0f);
+  if (ImGui::DragInt("Kept entries", &maxEntries, 100.0f, kMinEntries, kMaxEntries, "%d",
+                     ImGuiSliderFlags_AlwaysClamp)) {
+    g_cvarMaxEntries.set(maxEntries, ConsoleVariableSource::Console);
+  }
+  ImGui::SetItemTooltip("%s", g_cvarMaxEntries.getHelp().c_str());
+  if (ImGui::IsItemDeactivatedAfterEdit()) {
+    ANSICHAR buffer[StringUtils::MAX_INTEGER_CHARS];
+    saveSetting("OutputLogMaxEntries", StringUtils::toChars(buffer, g_cvarMaxEntries.get()));
+  }
+
+  ImGui::Separator();
+  if (ImGui::MenuItem(ICON_FA_FILE_ALT "  Open Log File")) {
+    UIHelpers::openFileInSystem(Path(Logger::instance().getLogFilePath()));
+  }
+  if (ImGui::MenuItem(ICON_FA_FILTER "  Reset Filters")) {
+    m_levelMask = kAllLevels;
+    m_hiddenCategories.clear();
+    m_searchBuffer[0] = '\0';
+    onFilterChanged();
+    saveFilters();
+  }
+  ImGui::Separator();
+  ImGui::TextDisabled("Right click the column headers to show or hide columns.");
+  ImGui::EndPopup();
+}
+
+/*
+ */
+void
+OutputLogUI::setCategoryHidden(const String& category, bool bHidden)
+{
+  if (bHidden) {
+    m_hiddenCategories.insert(category);
+  }
+  else {
+    m_hiddenCategories.erase(category);
+  }
+  onFilterChanged();
+  saveFilters();
+}
+
+/*
+ */
+void
+OutputLogUI::onFilterChanged()
+{
+  m_needsFilterUpdate = true;
+  m_needsScrollToBottom = true;
+}
+
+/*
+ */
+void
+OutputLogUI::saveFilters() const
+{
+  g_cvarLevels.set(static_cast<int32>(m_levelMask), ConsoleVariableSource::Console);
+  ANSICHAR buffer[StringUtils::MAX_INTEGER_CHARS];
+  saveSetting("OutputLogLevels", StringUtils::toChars(buffer, g_cvarLevels.get()));
+
+  const Vector<String> hidden(m_hiddenCategories.begin(), m_hiddenCategories.end());
+  g_cvarHiddenCategories.set(StringUtils::join(hidden, ","), ConsoleVariableSource::Console);
+  saveSetting("OutputLogHiddenCategories", g_cvarHiddenCategories.get());
 }
 
 /*
@@ -260,7 +539,7 @@ void
 OutputLogUI::renderLogEntries()
 {
   if (m_needsFilterUpdate) {
-    rebuildFilteredEntries();
+    rebuildRows();
   }
 
   const bool hasSelection = NO_SELECTION != m_selectedSequence;
@@ -272,35 +551,53 @@ OutputLogUI::renderLogEntries()
   const float commandHeight = 0.0f;
 #endif // USING(CH_CONSOLE)
 
-  if (ImGui::BeginTable("LogTable", 5,
+  const float fontSize = ImGui::GetFontSize();
+  const float cellPadding = ImGui::GetStyle().CellPadding.x * 2.0f;
+  if (ImGui::BeginTable("LogEntries", 5,
                         ImGuiTableFlags_ScrollY | ImGuiTableFlags_RowBg |
                             ImGuiTableFlags_BordersOuter | ImGuiTableFlags_BordersV |
-                            ImGuiTableFlags_Resizable | ImGuiTableFlags_Reorderable,
+                            ImGuiTableFlags_Resizable | ImGuiTableFlags_Reorderable |
+                            ImGuiTableFlags_Hideable,
                         ImVec2(0.0f, -(detailHeight + commandHeight)))) {
-    ImGui::TableSetupColumn("Level", ImGuiTableColumnFlags_WidthFixed, 60.0f);
-    ImGui::TableSetupColumn("Time", ImGuiTableColumnFlags_WidthFixed, 80.0f);
-    ImGui::TableSetupColumn("Category", ImGuiTableColumnFlags_WidthFixed, 100.0f);
-    ImGui::TableSetupColumn("Message", ImGuiTableColumnFlags_WidthStretch);
-    ImGui::TableSetupColumn("Source", ImGuiTableColumnFlags_WidthFixed, 120.0f);
+    ImGui::TableSetupColumn("##Level",
+                            ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_NoHide,
+                            fontSize * 1.4f);
+    ImGui::TableSetupColumn("Time", ImGuiTableColumnFlags_WidthFixed,
+                            ImGui::CalcTextSize("00:00:00.000").x + cellPadding);
+    ImGui::TableSetupColumn("Category", ImGuiTableColumnFlags_WidthFixed, fontSize * 8.0f);
+    ImGui::TableSetupColumn("Message",
+                            ImGuiTableColumnFlags_WidthStretch | ImGuiTableColumnFlags_NoHide);
+    ImGui::TableSetupColumn("Source",
+                            ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_DefaultHide,
+                            fontSize * 10.0f);
     ImGui::TableSetupScrollFreeze(0, 1);
     ImGui::TableHeadersRow();
 
     // Only the visible rows are drawn. The clipper needs every row to have the same
     // height, which is why each row shows the first line of its message.
     ImGuiListClipper clipper;
-    clipper.Begin(static_cast<int32>(m_filteredSequences.size()));
+    clipper.Begin(static_cast<int32>(m_rows.size()));
     while (clipper.Step()) {
       for (int32 row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
-        renderLogEntryRow(m_filteredSequences[row]);
+        renderLogEntryRow(m_rows[row]);
       }
     }
 
-    if (m_needsScrollToBottom && m_autoScroll) {
+    // Follows new rows while the view is at the bottom, so scrolling up to read stops it.
+    const bool bAtBottom = ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - 1.0f;
+    if (m_needsScrollToBottom || (bAtBottom && m_bRowsAdded)) {
       ImGui::SetScrollHereY(1.0f);
       m_needsScrollToBottom = false;
+      m_unseenRows = 0;
     }
+    m_bAtBottom = bAtBottom;
+    if (bAtBottom) {
+      m_unseenRows = 0;
+    }
+    m_bRowsAdded = false;
 
     ImGui::EndTable();
+    renderJumpToLatest(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
   }
 
   if (hasSelection) {
@@ -314,48 +611,69 @@ OutputLogUI::renderLogEntries()
 /*
  */
 void
-OutputLogUI::renderLogEntryRow(uint64 sequence)
+OutputLogUI::renderLogEntryRow(const LogRow& row)
 {
-  const LogBufferEntry& entry = getEntry(sequence);
+  const LogBufferEntry& entry = getEntry(row.sequence);
 
   ImGui::TableNextRow();
 
   const ImVec4 color = getVerbosityColor(entry.verbosity);
-  ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg0,
-                         ImGui::ColorConvertFloat4ToU32(
-                             ImVec4(color.x, color.y, color.z, 0.3f)));
+  if (isProblem(entry.verbosity)) {
+    ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg0,
+                           ImGui::ColorConvertFloat4ToU32(
+                               ImVec4(color.x, color.y, color.z, 0.18f)));
+  }
 
   ImGui::TableSetColumnIndex(0);
-  ImGui::PushID(static_cast<int32>(sequence));
+  ImGui::PushID(static_cast<int32>(row.sequence));
   ImGui::PushStyleColor(ImGuiCol_Text, color);
-  const bool isSelected = sequence == m_selectedSequence;
+  const bool isSelected = row.sequence == m_selectedSequence;
   if (ImGui::Selectable(getVerbosityIcon(entry.verbosity), isSelected,
                         ImGuiSelectableFlags_SpanAllColumns)) {
-    m_selectedSequence = isSelected ? NO_SELECTION : sequence;
+    m_selectedSequence = isSelected ? NO_SELECTION : row.sequence;
   }
   ImGui::PopStyleColor();
   const bool isRowHovered = ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip);
+  if (ImGui::BeginPopupContextItem("RowContext")) {
+    renderRowContextMenu(entry);
+    ImGui::EndPopup();
+  }
   ImGui::PopID();
 
-  ImGui::TableSetColumnIndex(1);
-  ImGui::TextUnformatted(entry.timestamp);
+  if (ImGui::TableSetColumnIndex(1)) {
+    ImGui::TextUnformatted(getTimeOfDay(entry.timestamp));
+  }
 
-  ImGui::TableSetColumnIndex(2);
-  ImGui::TextUnformatted(entry.category.data(),
-                         entry.category.data() + entry.category.size());
+  if (ImGui::TableSetColumnIndex(2)) {
+    ImGui::TextUnformatted(entry.category.data(),
+                           entry.category.data() + entry.category.size());
+  }
 
   ImGui::TableSetColumnIndex(3);
+  if (row.count > 1) {
+    ImGui::TextDisabled("%u" ICON_FA_TIMES, row.count);
+    ImGui::SameLine();
+  }
   const StringView message = entry.message;
   const SIZE_T lineEnd = message.find('\n');
   const StringView firstLine = message.substr(0, lineEnd);
-  const bool isCut = StringView::npos != lineEnd ||
+  uint32 extraLines = 0;
+  if (StringView::npos != lineEnd) {
+    for (SIZE_T i = lineEnd; i < message.size(); ++i) {
+      extraLines += message[i] == '\n' ? 1 : 0;
+    }
+  }
+  const bool isCut = extraLines > 0 ||
                      ImGui::CalcTextSize(firstLine.data(),
                                          firstLine.data() + firstLine.size()).x >
                          ImGui::GetContentRegionAvail().x;
   ImGui::TextUnformatted(firstLine.data(), firstLine.data() + firstLine.size());
+  if (extraLines > 0) {
+    ImGui::SameLine();
+    ImGui::TextDisabled("(+%u lines)", extraLines);
+  }
 
-  ImGui::TableSetColumnIndex(4);
-  if (!entry.sourceFile.empty()) {
+  if (ImGui::TableSetColumnIndex(4) && !entry.sourceFile.empty()) {
     ImGui::Text("%s:%d", entry.sourceFile.c_str(), entry.sourceLine);
   }
 
@@ -365,6 +683,74 @@ OutputLogUI::renderLogEntryRow(uint64 sequence)
     ImGui::PopTextWrapPos();
     ImGui::EndTooltip();
   }
+}
+
+/*
+ */
+void
+OutputLogUI::renderRowContextMenu(const LogBufferEntry& entry)
+{
+  if (ImGui::MenuItem(ICON_FA_COPY "  Copy Message")) {
+    ImGui::SetClipboardText(entry.message.c_str());
+  }
+  if (ImGui::MenuItem(ICON_FA_COPY "  Copy Line")) {
+    ImGui::SetClipboardText(makeEntryLine(entry).c_str());
+  }
+  ImGui::SetItemTooltip("Time, level, category, message and source.");
+
+  ImGui::Separator();
+  const String hideLabel = StringUtils::format("Hide \"{0}\"", entry.category);
+  if (ImGui::MenuItem(hideLabel.c_str())) {
+    setCategoryHidden(entry.category, true);
+  }
+  const String onlyLabel = StringUtils::format("Show Only \"{0}\"", entry.category);
+  if (ImGui::MenuItem(onlyLabel.c_str())) {
+    m_hiddenCategories.clear();
+    for (const auto& [category, count] : m_categoryCounts) {
+      if (category != entry.category) {
+        m_hiddenCategories.insert(category);
+      }
+    }
+    onFilterChanged();
+    saveFilters();
+  }
+  if (ImGui::MenuItem("Show All Categories", nullptr, false, !m_hiddenCategories.empty())) {
+    m_hiddenCategories.clear();
+    onFilterChanged();
+    saveFilters();
+  }
+}
+
+/*
+ */
+void
+OutputLogUI::renderJumpToLatest(const ImVec2& tableMin, const ImVec2& tableMax)
+{
+  if (m_bAtBottom || m_unseenRows == 0) {
+    return;
+  }
+
+  ANSICHAR number[StringUtils::MAX_INTEGER_CHARS];
+  ANSICHAR label[48];
+  SIZE_T used = 0;
+  appendText(label, used, ICON_FA_ARROW_DOWN "  ");
+  appendText(label, used, StringUtils::toChars(number, m_unseenRows));
+  appendText(label, used, " new##JumpToLatest");
+
+  // Drawn over the table's bottom right corner, then the layout goes on where it was.
+  const ImVec2 cursor = ImGui::GetCursorScreenPos();
+  const ImGuiStyle& style = ImGui::GetStyle();
+  ImGui::SetCursorScreenPos(ImVec2(
+      Math::max(tableMin.x,
+                tableMax.x - getButtonWidth(label) - style.ScrollbarSize - style.ItemSpacing.x),
+      tableMax.y - ImGui::GetFrameHeight() - style.ItemSpacing.y));
+  ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_HeaderActive));
+  if (ImGui::Button(label)) {
+    m_needsScrollToBottom = true;
+  }
+  ImGui::PopStyleColor();
+  ImGui::SetItemTooltip("Go to the latest entry and follow new ones");
+  ImGui::SetCursorScreenPos(cursor);
 }
 
 /*
@@ -387,8 +773,12 @@ OutputLogUI::renderSelectedEntry()
   }
 
   ImGui::SameLine();
-  if (ImGui::SmallButton("Copy")) {
+  if (ImGui::SmallButton("Copy Message")) {
     ImGui::SetClipboardText(entry.message.c_str());
+  }
+  ImGui::SameLine();
+  if (ImGui::SmallButton("Copy Line")) {
+    ImGui::SetClipboardText(makeEntryLine(entry).c_str());
   }
   ImGui::SameLine();
   if (ImGui::SmallButton("Close")) {
@@ -438,26 +828,25 @@ OutputLogUI::flushPendingEntries()
   }
 
   for (SPtr<const LogBufferEntry>& entry : m_flushEntries) {
-    // New categories start enabled.
-    if (m_availableCategories.insert(entry->category).second) {
-      m_filter.enabledCategories.insert(entry->category);
-    }
-
+    countEntry(*entry, true);
     const uint64 sequence = m_nextSequence;
     pushEntry(std::move(entry));
 
     // Only the new entry is checked; a full rebuild happens when the filter changes.
-    if (!m_needsFilterUpdate && m_filter.passesFilter(getEntry(sequence))) {
-      m_filteredSequences.push_back(sequence);
+    if (!m_needsFilterUpdate && passesFilter(getEntry(sequence))) {
+      const SIZE_T rowCount = m_rows.size();
+      addRow(sequence);
+      if (m_rows.size() > rowCount) {
+        m_bRowsAdded = true;
+        if (!m_bAtBottom) {
+          ++m_unseenRows;
+        }
+      }
     }
   }
   m_flushEntries.clear();
 
   dropRemovedEntries();
-
-  if (m_autoScroll) {
-    m_needsScrollToBottom = true;
-  }
 }
 
 /*
@@ -469,6 +858,7 @@ OutputLogUI::pushEntry(SPtr<const LogBufferEntry> entry)
     m_entries.push_back(std::move(entry));
   }
   else {
+    countEntry(*m_entries[m_oldestIndex], false);
     m_entries[m_oldestIndex] = std::move(entry);
     ++m_oldestIndex;
     if (m_oldestIndex == m_entries.size()) {
@@ -477,6 +867,30 @@ OutputLogUI::pushEntry(SPtr<const LogBufferEntry> entry)
     ++m_oldestSequence;
   }
   ++m_nextSequence;
+}
+
+/*
+ * Categories stay listed at zero, so one hidden in the menu can still be shown again.
+ */
+void
+OutputLogUI::countEntry(const LogBufferEntry& entry, bool bAdded)
+{
+  const SIZE_T level = static_cast<SIZE_T>(entry.verbosity);
+  if (bAdded) {
+    if (level < LEVEL_COUNT) {
+      ++m_levelCounts[level];
+    }
+    ++m_categoryCounts[entry.category];
+    return;
+  }
+
+  if (level < LEVEL_COUNT && m_levelCounts[level] > 0) {
+    --m_levelCounts[level];
+  }
+  const auto found = m_categoryCounts.find(entry.category);
+  if (found != m_categoryCounts.end() && found->second > 0) {
+    --found->second;
+  }
 }
 
 /*
@@ -494,30 +908,84 @@ OutputLogUI::getEntry(uint64 sequence) const
 
 /*
  */
-void
-OutputLogUI::rebuildFilteredEntries()
+bool
+OutputLogUI::passesFilter(const LogBufferEntry& entry) const
 {
-  m_filteredSequences.clear();
-  for (uint64 sequence = m_oldestSequence; sequence < m_nextSequence; ++sequence) {
-    if (m_filter.passesFilter(getEntry(sequence))) {
-      m_filteredSequences.push_back(sequence);
-    }
+  if ((m_levelMask & getLevelBit(entry.verbosity)) == 0) {
+    return false;
+  }
+  if (!m_hiddenCategories.empty() &&
+      m_hiddenCategories.find(entry.category) != m_hiddenCategories.end()) {
+    return false;
+  }
+  return m_searchBuffer[0] == '\0' ||
+         StringUtils::containsIgnoreCase(entry.message, m_searchBuffer) ||
+         StringUtils::containsIgnoreCase(entry.category, m_searchBuffer);
+}
+
+/*
+ * A hash collision between different messages only gives the new one its own row.
+ */
+void
+OutputLogUI::addRow(uint64 sequence)
+{
+  if (!m_bCollapse) {
+    m_rows.push_back({.sequence = sequence, .count = 1});
+    return;
   }
 
-  m_needsFilterUpdate = false;
-  if (m_autoScroll) {
-    m_needsScrollToBottom = true;
+  const LogBufferEntry& entry = getEntry(sequence);
+  const uint64 hash = hashGroup(entry);
+  const auto found = m_groupRows.find(hash);
+  if (found != m_groupRows.end()) {
+    LogRow& row = m_rows[found->second];
+    const LogBufferEntry& first = getEntry(row.sequence);
+    if (first.verbosity == entry.verbosity && first.category == entry.category &&
+        first.message == entry.message) {
+      ++row.count;
+      return;
+    }
   }
+  else {
+    m_groupRows.emplace(hash, static_cast<uint32>(m_rows.size()));
+  }
+  m_rows.push_back({.sequence = sequence, .count = 1});
 }
 
 /*
  */
 void
+OutputLogUI::rebuildRows()
+{
+  m_rows.clear();
+  m_groupRows.clear();
+  for (uint64 sequence = m_oldestSequence; sequence < m_nextSequence; ++sequence) {
+    if (passesFilter(getEntry(sequence))) {
+      addRow(sequence);
+    }
+  }
+  m_needsFilterUpdate = false;
+}
+
+/*
+ * Collapsed rows are found by their place, which erasing the first ones changes, so they are
+ * built again instead; that only happens while the log is full.
+ */
+void
 OutputLogUI::dropRemovedEntries()
 {
-  const SIZE_T firstKept = Algorithm::lowerBound(m_filteredSequences, m_oldestSequence);
-  m_filteredSequences.erase(m_filteredSequences.begin(),
-                            m_filteredSequences.begin() + firstKept);
+  if (!m_rows.empty() && m_rows.front().sequence < m_oldestSequence) {
+    if (m_bCollapse) {
+      m_needsFilterUpdate = true;
+    }
+    else {
+      SIZE_T firstKept = 0;
+      while (firstKept < m_rows.size() && m_rows[firstKept].sequence < m_oldestSequence) {
+        ++firstKept;
+      }
+      m_rows.erase(m_rows.begin(), m_rows.begin() + firstKept);
+    }
+  }
 
   if (NO_SELECTION != m_selectedSequence && m_selectedSequence < m_oldestSequence) {
     m_selectedSequence = NO_SELECTION;
@@ -525,6 +993,7 @@ OutputLogUI::dropRemovedEntries()
 }
 
 /*
+ * Hidden categories stay hidden, so a noisy one does not come back after a clear.
  */
 void
 OutputLogUI::clearLog()
@@ -534,10 +1003,12 @@ OutputLogUI::clearLog()
   m_entries.clear();
   m_oldestIndex = 0;
   m_oldestSequence = m_nextSequence;
-  m_filteredSequences.clear();
+  m_levelCounts = {};
+  m_categoryCounts.clear();
+  m_rows.clear();
+  m_groupRows.clear();
   m_selectedSequence = NO_SELECTION;
-  m_availableCategories.clear();
-  m_filter.enabledCategories.clear();
+  m_unseenRows = 0;
   m_needsFilterUpdate = true;
 }
 
@@ -554,63 +1025,17 @@ OutputLogUI::setMaxLogEntries(uint32 maxEntries)
 
   if (m_entries.size() > maxEntries) {
     const SIZE_T toRemove = m_entries.size() - maxEntries;
+    for (SIZE_T i = 0; i < toRemove; ++i) {
+      countEntry(*m_entries[i], false);
+    }
     m_entries.erase(m_entries.begin(), m_entries.begin() + toRemove);
     m_oldestSequence += toRemove;
   }
 
   m_maxLogEntries = maxEntries;
   m_entries.reserve(maxEntries);
-  m_filteredSequences.reserve(maxEntries);
+  m_rows.reserve(maxEntries);
   dropRemovedEntries();
-}
-
-/*
- */
-void
-OutputLogUI::updateAvailableCategories()
-{
-  m_availableCategories.clear();
-  for (const SPtr<const LogBufferEntry>& entry : m_entries) {
-    m_availableCategories.insert(entry->category);
-  }
-
-  m_filter.enabledCategories = m_availableCategories;
-  m_needsFilterUpdate = true;
-}
-
-/*
- */
-bool
-OutputLogUI::LogFilter::passesFilter(const LogBufferEntry& entry) const
-{
-  bool isLevelShown = true;
-  switch (entry.verbosity) {
-  case LogVerbosity::Debug:
-    isLevelShown = showDebug;
-    break;
-  case LogVerbosity::Info:
-    isLevelShown = showInfo;
-    break;
-  case LogVerbosity::Warning:
-    isLevelShown = showWarning;
-    break;
-  case LogVerbosity::Error:
-    isLevelShown = showError;
-    break;
-  case LogVerbosity::Fatal:
-    isLevelShown = showFatal;
-    break;
-  case LogVerbosity::NoLogging:
-    isLevelShown = showTrace;
-    break;
-  }
-
-  if (!isLevelShown || enabledCategories.find(entry.category) == enabledCategories.end()) {
-    return false;
-  }
-
-  return StringUtils::containsIgnoreCase(entry.message, searchText) ||
-         StringUtils::containsIgnoreCase(entry.category, searchText);
 }
 
 #if USING(CH_CONSOLE)
