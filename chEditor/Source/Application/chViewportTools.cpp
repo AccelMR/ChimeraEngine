@@ -15,6 +15,7 @@
 #include "chCameraPreviewUI.h"
 #include "chConsoleVariable.h"
 #include "chDebugDraw.h"
+#include "chEditorCommands.h"
 #include "chEditorCamera.h"
 #include "chEditorScene.h"
 #include "chEditorSelection.h"
@@ -207,7 +208,7 @@ ViewportTools::render(Scene& scene, const ViewportArea& area, bool bHovered, boo
   if (!bEditTools) {
     return;
   }
-  handleShortcuts();
+  reportShortcutContext();
   renderLights(camera);
   renderCameras(scene, camera);
   manipulateSelection(scene, camera);
@@ -237,40 +238,25 @@ ViewportTools::isGizmoHovered() const
 /*
  */
 void
-ViewportTools::handleShortcuts()
+ViewportTools::reportShortcutContext()
 {
   // Another panel keeps the keyboard focus after a click on it, so the keys also work while
-  // the mouse is over the scene, unless text is being typed. With the right button held the
-  // same keys fly the camera.
-  const ImGuiIO& io = ImGui::GetIO();
-  if (io.WantTextInput || !m_bHovered ||
-      ImGui::IsMouseDown(ImGuiMouseButton_Right) || isUsingMouse()) {
-    return;
+  // the mouse is over the scene. With the right button held the same keys fly the camera.
+  if (m_bHovered && !ImGui::IsMouseDown(ImGuiMouseButton_Right) && !isUsingMouse()) {
+    EditorCommands::setContextActive(EditorCommandContext::Viewport);
   }
+}
 
-  if (ImGui::IsKeyPressed(ImGuiKey_W, false)) {
-    m_operation = Operation::Translate;
+/*
+ */
+void
+ViewportTools::clearSelectionOrStopPiloting()
+{
+  if (CameraPreviewUI::getPilotedCamera()) {
+    CameraPreviewUI::stopPiloting();
   }
-  if (ImGui::IsKeyPressed(ImGuiKey_E, false)) {
-    m_operation = Operation::Rotate;
-  }
-  if (ImGui::IsKeyPressed(ImGuiKey_R, false)) {
-    m_operation = Operation::Scale;
-  }
-  if (ImGui::IsKeyPressed(ImGuiKey_F, false)) {
-    focusSelection();
-  }
-  // While playing, Escape stops the game instead; while piloting, it stops piloting.
-  if (ImGui::IsKeyPressed(ImGuiKey_Escape, false) && !EditorScene::isPlaying()) {
-    if (CameraPreviewUI::getPilotedCamera()) {
-      CameraPreviewUI::stopPiloting();
-    }
-    else {
-      EditorSelection::clear();
-    }
-  }
-  if (ImGui::IsKeyPressed(ImGuiKey_Delete, false)) {
-    EditorScene::requestDelete();
+  else {
+    EditorSelection::clear();
   }
 }
 

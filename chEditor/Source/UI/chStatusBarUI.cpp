@@ -73,7 +73,8 @@ renderScene(StatusBarState& state)
   }
   const bool bPlaying = EditorScene::isPlaying();
   if (bPlaying) {
-    ImGui::PushStyleColor(ImGuiCol_Text, EditorScene::isPaused() ? kPausedColor : kPlayingColor);
+    ImGui::PushStyleColor(ImGuiCol_Text,
+                          EditorScene::isPaused() ? kPausedColor : kPlayingColor);
   }
   ImGui::TextUnformatted(bPlaying ? (EditorScene::isPaused() ? ICON_FA_PAUSE : ICON_FA_PLAY)
                                   : ICON_FA_MAP);
@@ -188,8 +189,9 @@ StatusBarUI::render(OutputLogUI& outputLog)
   }
 
   StatusBarState& state = getState();
-  constexpr ImGuiWindowFlags kFlags =
-      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_MenuBar;
+  constexpr ImGuiWindowFlags kFlags = ImGuiWindowFlags_NoScrollbar
+                                      | ImGuiWindowFlags_NoSavedSettings
+                                      | ImGuiWindowFlags_MenuBar;
   const bool bOpen =
       ImGui::BeginViewportSideBar("###StatusBar", viewport, ImGuiDir_Down,
                                   ImGui::GetFrameHeight(), kFlags);

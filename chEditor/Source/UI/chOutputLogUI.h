@@ -78,6 +78,20 @@ class OutputLogUI
   void
   showProblems();
 
+  /**
+   * Puts the keyboard in the search field.
+   */
+  void
+  focusSearch();
+
+#if USING(CH_CONSOLE)
+  /**
+   * Brings the window forward with the keyboard in the command line.
+   */
+  void
+  focusCommandLine();
+#endif // USING(CH_CONSOLE)
+
  private:
   // One row of the table; with collapsing on, the first entry of a group and its size.
   struct LogRow
@@ -129,7 +143,7 @@ class OutputLogUI
   dropRemovedEntries();
 
   void
-  handleShortcuts();
+  reportShortcutContext();
 
   void
   renderToolbar();
@@ -232,6 +246,8 @@ class OutputLogUI
   ANSICHAR m_searchBuffer[256] = {0};
   ANSICHAR m_categorySearch[64] = {0};
   bool m_bFocusSearch = false;
+  // Asked between frames; applied when the window is drawn.
+  bool m_bFocusWindowRequested = false;
 
   bool m_needsFilterUpdate = true;
   // Jumps to the last row once, also when the view was not following it.

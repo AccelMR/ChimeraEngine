@@ -159,8 +159,11 @@ class EditorApplication : public WindowedApplication
   NODISCARD const Camera&
   getViewCamera() const;
 
+  /**
+   * Adds every editor command with its default shortcut (chEditorApplicationCommands.cpp).
+   */
   void
-  handlePlayShortcut(const KeyEvent& event);
+  registerCommands();
 
   /**
    * Shows the scene name, and whether it has unsaved changes, after the window title.

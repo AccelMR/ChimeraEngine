@@ -9,6 +9,7 @@
 /************************************************************************/
 
 #include "chSceneGraphUI.h"
+#include "chEditorCommands.h"
 
 #include "chAssetDragDrop.h"
 #include "chAssetManager.h"
@@ -218,7 +219,7 @@ SceneGraphUI::renderSceneGraphUI()
     return;
   }
 
-  handleKeys();
+  reportShortcutContext();
   ImGui::SetNextItemWidth(-FLT_MIN);
   ImGui::InputTextWithHint("##search", ICON_FA_SEARCH "  Search", m_searchBuffer,
                            sizeof(m_searchBuffer));
@@ -281,18 +282,19 @@ SceneGraphUI::renderSceneGraphUI()
 /*
  */
 void
-SceneGraphUI::handleKeys()
+SceneGraphUI::reportShortcutContext()
 {
-  if (!ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) ||
-      ImGui::GetIO().WantTextInput) {
-    return;
+  if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) {
+    EditorCommands::setContextActive(EditorCommandContext::SceneGraph);
   }
-  if (ImGui::IsKeyPressed(ImGuiKey_F2, false)) {
-    beginRename(EditorSelection::getSelectedGameObject());
-  }
-  if (ImGui::IsKeyPressed(ImGuiKey_Delete, false)) {
-    EditorScene::requestDelete();
-  }
+}
+
+/*
+ */
+void
+SceneGraphUI::renameSelected()
+{
+  beginRename(EditorSelection::getSelectedGameObject());
 }
 
 /*
@@ -602,16 +604,20 @@ SceneGraphUI::renderObjectContextMenu(Scene& scene,
 
   // From here on the items act on the whole selection, which holds this row.
   ImGui::Separator();
-  if (ImGui::MenuItem(ICON_FA_PEN "  Rename", "F2", false, !bInsideInstance)) {
+  if (ImGui::MenuItem(ICON_FA_PEN "  Rename",
+                      EditorCommands::getShortcutLabel("SceneGraph.Rename"), false,
+                      !bInsideInstance)) {
     beginRename(gameObject);
   }
-  if (ImGui::MenuItem(ICON_FA_COPY "  Copy", "Ctrl+C")) {
+  if (ImGui::MenuItem(ICON_FA_COPY "  Copy", EditorCommands::getShortcutLabel("Edit.Copy"))) {
     EditorScene::copySelection();
   }
-  if (ImGui::MenuItem(ICON_FA_PASTE "  Paste", "Ctrl+V", false, EditorScene::canPaste())) {
+  if (ImGui::MenuItem(ICON_FA_PASTE "  Paste", EditorCommands::getShortcutLabel("Edit.Paste"),
+                      false, EditorScene::canPaste())) {
     EditorScene::requestPaste();
   }
-  if (ImGui::MenuItem(ICON_FA_CLONE "  Duplicate", "Ctrl+D", false,
+  if (ImGui::MenuItem(ICON_FA_CLONE "  Duplicate",
+                      EditorCommands::getShortcutLabel("Edit.Duplicate"), false,
                       EditorScene::canDuplicateOrDelete(*gameObject))) {
     EditorScene::requestDuplicate();
   }
@@ -635,7 +641,8 @@ SceneGraphUI::renderObjectContextMenu(Scene& scene,
   }
 
   ImGui::Separator();
-  if (ImGui::MenuItem(ICON_FA_TRASH_ALT "  Delete", "Del", false,
+  if (ImGui::MenuItem(ICON_FA_TRASH_ALT "  Delete",
+                      EditorCommands::getShortcutLabel("Edit.Delete"), false,
                       !bInsideInstance && !bPrefabRoot)) {
     EditorScene::requestDelete();
   }
@@ -657,7 +664,9 @@ SceneGraphUI::renderEmptyAreaContextMenu(Scene& scene)
     renderCreateSpriteItem(scene, parent);
     renderCreateLightItems(scene, parent);
     renderCreateCameraItem(scene, parent);
-    if (ImGui::MenuItem(ICON_FA_PASTE "  Paste", "Ctrl+V", false, EditorScene::canPaste())) {
+    if (ImGui::MenuItem(ICON_FA_PASTE "  Paste",
+                        EditorCommands::getShortcutLabel("Edit.Paste"), false,
+                        EditorScene::canPaste())) {
       // Pasted where objects made without a parent go.
       EditorSelection::clear();
       EditorScene::requestPaste();

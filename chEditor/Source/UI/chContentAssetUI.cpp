@@ -7,6 +7,7 @@
  */
 /************************************************************************/
 #include "chContentAssetUI.h"
+#include "chEditorCommands.h"
 
 #include <bit>
 #include <cstring>
@@ -313,7 +314,7 @@ ContentAssetUI::renderContentAssetUI()
     return;
   }
 
-  handleRenameShortcut();
+  reportShortcutContext();
   handleNavigationShortcuts();
   renderToolbar();
   renderFilterChips();
@@ -1174,7 +1175,8 @@ ContentAssetUI::renderAssetContextMenu(const SPtr<IAsset>& asset)
     AssetThumbnails::regenerate(*asset);
   }
 
-  if (ImGui::MenuItem(ICON_FA_I_CURSOR "  Rename", "F2")) {
+  if (ImGui::MenuItem(ICON_FA_I_CURSOR "  Rename",
+                      EditorCommands::getShortcutLabel("ContentBrowser.Rename"))) {
     startInlineRename(asset);
     ImGui::CloseCurrentPopup();
   }
@@ -1381,10 +1383,19 @@ ContentAssetUI::findRenameFocusItem() const
 /*
  */
 void
-ContentAssetUI::handleRenameShortcut()
+ContentAssetUI::reportShortcutContext()
 {
-  if (m_isRenaming || !ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) ||
-      ImGui::GetIO().WantTextInput || !ImGui::IsKeyPressed(ImGuiKey_F2, false)) {
+  if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) {
+    EditorCommands::setContextActive(EditorCommandContext::ContentBrowser);
+  }
+}
+
+/*
+ */
+void
+ContentAssetUI::renameSelected()
+{
+  if (m_isRenaming) {
     return;
   }
   if (m_selectedFolder != INVALID_FOLDER) {
@@ -2206,7 +2217,9 @@ ContentAssetUI::handleFolderContextMenu(uint32 folderIndex)
     requestFolder(folderIndex);
     m_bRevealCurrentFolder = true;
   }
-  if (ImGui::MenuItem(ICON_FA_I_CURSOR "  Rename", "F2", false, folderIndex != 0)) {
+  if (ImGui::MenuItem(ICON_FA_I_CURSOR "  Rename",
+                      EditorCommands::getShortcutLabel("ContentBrowser.Rename"), false,
+                      folderIndex != 0)) {
     // The field is drawn in the folder's tile, so its parent must be the folder shown.
     const uint32 parent = m_folders[folderIndex].parent;
     if (parent != m_currentFolder) {

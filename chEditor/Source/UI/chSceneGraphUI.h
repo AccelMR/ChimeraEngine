@@ -52,6 +52,12 @@ class SceneGraphUI
     m_contentBrowser = contentBrowser;
   }
 
+  /**
+   * Starts typing a new name for the active object in its row.
+   */
+  void
+  renameSelected();
+
  private:
   /**
    * parent is null for root objects. bFlat draws the row without its children, for the
@@ -83,7 +89,7 @@ class SceneGraphUI
                    bool bSiblingsAllowed);
 
   void
-  handleKeys();
+  reportShortcutContext();
 
   void
   applyPendingChanges(Scene& scene);

@@ -14,10 +14,12 @@
 #endif // USING(CH_CODECS)
 
 #include "chAssetManager.h"
+#include "chEditorCommands.h"
 #include "chEditorScene.h"
 #include "chEditorSelection.h"
 #include "chEditorTheme.h"
 #include "chEnginePaths.h"
+#include "chKeyboardShortcutsUI.h"
 #include "chGraphicsSettings.h"
 #include "chIdeDebugSettingsUI.h"
 #include "chImportDialog.h"
@@ -385,7 +387,8 @@ MainMenuBarUI::renderMainMenuBar() {
       UIHelpers::bResetLayout = true;
     }
     ImGui::SetItemTooltip("Docks every panel in its default place around the viewport");
-    if (ImGui::MenuItem(ICON_FA_GRIP_LINES "  Status Bar", nullptr, StatusBarUI::isVisible())) {
+    if (ImGui::MenuItem(ICON_FA_GRIP_LINES "  Status Bar", nullptr,
+                        StatusBarUI::isVisible())) {
       StatusBarUI::setVisible(!StatusBarUI::isVisible());
     }
     ImGui::SetItemTooltip("The bar along the bottom: scene, tasks, problems, frame rate and "
@@ -402,7 +405,8 @@ MainMenuBarUI::renderMainMenuBar() {
                         AnimationGraphEditorUI::isWindowVisible())) {
       AnimationGraphEditorUI::setWindowVisible(!AnimationGraphEditorUI::isWindowVisible());
     }
-    if (ImGui::MenuItem(ICON_FA_LAYER_GROUP "  Levels", nullptr, LevelsUI::isWindowVisible())) {
+    if (ImGui::MenuItem(ICON_FA_LAYER_GROUP "  Levels", nullptr,
+                        LevelsUI::isWindowVisible())) {
       LevelsUI::setWindowVisible(!LevelsUI::isWindowVisible());
     }
     if (ImGui::MenuItem(ICON_FA_VIDEO "  Camera Preview", nullptr,
@@ -472,7 +476,8 @@ MainMenuBarUI::renderFileMenu()
     return;
   }
 
-  if (ImGui::MenuItem(ICON_FA_FILE "  New Scene", "Ctrl+N")) {
+  if (ImGui::MenuItem(ICON_FA_FILE "  New Scene",
+                      EditorCommands::getShortcutLabel("Scene.New"))) {
     EditorScene::requestNew();
   }
   if (ImGui::BeginMenu(ICON_FA_FOLDER_OPEN "  Open Scene")) {
@@ -501,10 +506,12 @@ MainMenuBarUI::renderFileMenu()
   const bool bPlaying = EditorScene::isPlaying();
   const ANSICHAR* saveLabel =
       bEditingPrefab ? ICON_FA_SAVE "  Save Prefab" : ICON_FA_SAVE "  Save Scene";
-  if (ImGui::MenuItem(saveLabel, "Ctrl+S", false, !bPlaying)) {
+  if (ImGui::MenuItem(saveLabel, EditorCommands::getShortcutLabel("Scene.Save"), false,
+                      !bPlaying)) {
     EditorScene::requestSave();
   }
-  if (ImGui::MenuItem(ICON_FA_SAVE "  Save Scene As...", "Ctrl+Shift+S", false,
+  if (ImGui::MenuItem(ICON_FA_SAVE "  Save Scene As...",
+                      EditorCommands::getShortcutLabel("Scene.SaveAs"), false,
                       !bEditingPrefab && !bPlaying)) {
     EditorScene::requestSaveAs();
   }
@@ -547,33 +554,40 @@ MainMenuBarUI::renderEditMenu()
       EditorScene::canUndo()
           ? StringUtils::format(ICON_FA_UNDO "  Undo {0}", EditorScene::getUndoName())
           : String(ICON_FA_UNDO "  Undo");
-  if (ImGui::MenuItem(undoLabel.c_str(), "Ctrl+Z", false, EditorScene::canUndo())) {
+  if (ImGui::MenuItem(undoLabel.c_str(), EditorCommands::getShortcutLabel("Edit.Undo"), false,
+                      EditorScene::canUndo())) {
     EditorScene::requestUndo();
   }
   const String redoLabel =
       EditorScene::canRedo()
           ? StringUtils::format(ICON_FA_REDO "  Redo {0}", EditorScene::getRedoName())
           : String(ICON_FA_REDO "  Redo");
-  if (ImGui::MenuItem(redoLabel.c_str(), "Ctrl+Y", false, EditorScene::canRedo())) {
+  if (ImGui::MenuItem(redoLabel.c_str(), EditorCommands::getShortcutLabel("Edit.Redo"), false,
+                      EditorScene::canRedo())) {
     EditorScene::requestRedo();
   }
 
   ImGui::Separator();
   const bool bSelection = !EditorSelection::getSelection().empty();
-  if (ImGui::MenuItem(ICON_FA_COPY "  Copy", "Ctrl+C", false, bSelection)) {
+  if (ImGui::MenuItem(ICON_FA_COPY "  Copy", EditorCommands::getShortcutLabel("Edit.Copy"),
+                      false, bSelection)) {
     EditorScene::copySelection();
   }
-  if (ImGui::MenuItem(ICON_FA_PASTE "  Paste", "Ctrl+V", false, EditorScene::canPaste())) {
+  if (ImGui::MenuItem(ICON_FA_PASTE "  Paste", EditorCommands::getShortcutLabel("Edit.Paste"),
+                      false, EditorScene::canPaste())) {
     EditorScene::requestPaste();
   }
-  if (ImGui::MenuItem(ICON_FA_CLONE "  Duplicate", "Ctrl+D", false, bSelection)) {
+  if (ImGui::MenuItem(ICON_FA_CLONE "  Duplicate",
+                      EditorCommands::getShortcutLabel("Edit.Duplicate"), false, bSelection)) {
     EditorScene::requestDuplicate();
   }
-  if (ImGui::MenuItem(ICON_FA_TRASH_ALT "  Delete", "Del", false, bSelection)) {
+  if (ImGui::MenuItem(ICON_FA_TRASH_ALT "  Delete",
+                      EditorCommands::getShortcutLabel("Edit.Delete"), false, bSelection)) {
     EditorScene::requestDelete();
   }
   ImGui::Separator();
-  if (ImGui::MenuItem(ICON_FA_CHECK_DOUBLE "  Select All", "Ctrl+A", false,
+  if (ImGui::MenuItem(ICON_FA_CHECK_DOUBLE "  Select All",
+                      EditorCommands::getShortcutLabel("Edit.SelectAll"), false,
                       EditorScene::getScene() != nullptr)) {
     EditorSelection::selectAll(*EditorScene::getScene(), EditorScene::getPrefabRoot().get());
   }
@@ -581,21 +595,29 @@ MainMenuBarUI::renderEditMenu()
   ImGui::Separator();
   const bool bPlaying = EditorScene::isPlaying();
   if (!bPlaying) {
-    if (ImGui::MenuItem(ICON_FA_PLAY "  Play", "Alt+P", false, EditorScene::canPlay())) {
+    if (ImGui::MenuItem(ICON_FA_PLAY "  Play",
+                        EditorCommands::getShortcutLabel("Play.PlayStop"), false,
+                        EditorScene::canPlay())) {
       EditorScene::requestPlay();
     }
   }
   else {
-    if (ImGui::MenuItem(ICON_FA_PAUSE "  Pause", "Pause", EditorScene::isPaused())) {
+    if (ImGui::MenuItem(ICON_FA_PAUSE "  Pause",
+                        EditorCommands::getShortcutLabel("Play.Pause"),
+                        EditorScene::isPaused())) {
       EditorScene::setPaused(!EditorScene::isPaused());
     }
-    if (ImGui::MenuItem(ICON_FA_STEP_FORWARD "  Step", "F10")) {
+    if (ImGui::MenuItem(ICON_FA_STEP_FORWARD "  Step",
+                        EditorCommands::getShortcutLabel("Play.Step"))) {
       EditorScene::requestStep();
     }
-    if (ImGui::MenuItem(ICON_FA_EJECT "  Eject Camera", "F8", EditorScene::isEjected())) {
+    if (ImGui::MenuItem(ICON_FA_EJECT "  Eject Camera",
+                        EditorCommands::getShortcutLabel("Play.Eject"),
+                        EditorScene::isEjected())) {
       EditorScene::setEjected(!EditorScene::isEjected());
     }
-    if (ImGui::MenuItem(ICON_FA_STOP "  Stop", "Esc")) {
+    if (ImGui::MenuItem(ICON_FA_STOP "  Stop",
+                        EditorCommands::getShortcutLabel("Play.Stop"))) {
       EditorScene::requestStop();
     }
   }
@@ -607,6 +629,9 @@ MainMenuBarUI::renderEditMenu()
   }
   if (ImGui::MenuItem(ICON_FA_COGS "  Project Settings...")) {
     ProjectSettingsUI::setWindowVisible(true);
+  }
+  if (ImGui::MenuItem(ICON_FA_KEYBOARD "  Keyboard Shortcuts...")) {
+    KeyboardShortcutsUI::open();
   }
   ImGui::EndMenu();
 }

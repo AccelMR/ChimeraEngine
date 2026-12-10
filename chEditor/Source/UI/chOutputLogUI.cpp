@@ -7,6 +7,7 @@
  */
 /************************************************************************/
 #include "chOutputLogUI.h"
+#include "chEditorCommands.h"
 
 #include "chAlgorithm.h"
 #include "chConsoleVariable.h"
@@ -19,7 +20,6 @@
 
 #if USING(CH_CONSOLE)
 #include "chConsole.h"
-#include "chInputManager.h"
 #endif // USING(CH_CONSOLE)
 
 #include "imgui.h"
@@ -236,20 +236,12 @@ OutputLogUI::renderOutputLogUI()
   // Flushed even while hidden so the queue does not keep growing.
   flushPendingEntries();
 
-#if USING(CH_CONSOLE)
-  // The backquote takes the user to the command line, unless the game has the keyboard.
-  const bool bGameHasInput =
-      InputManager::isStarted() && InputManager::instance().isGameInputEnabled();
-  if (!bGameHasInput && !ImGui::GetIO().WantTextInput &&
-      ImGui::IsKeyPressed(ImGuiKey_GraveAccent, false)) {
-    m_isVisible = true;
-    m_bFocusCommand = true;
-    ImGui::SetWindowFocus("###OutputLog");
-  }
-#endif // USING(CH_CONSOLE)
-
   if (!m_isVisible) {
     return;
+  }
+  if (m_bFocusWindowRequested) {
+    m_bFocusWindowRequested = false;
+    ImGui::SetNextWindowFocus();
   }
 
   if (!ImGui::Begin(ICON_FA_TERMINAL "  Output Log###OutputLog", &m_isVisible)) {
@@ -262,7 +254,7 @@ OutputLogUI::renderOutputLogUI()
     m_unseenWarnings = 0;
   }
 
-  handleShortcuts();
+  reportShortcutContext();
   renderToolbar();
   renderLogEntries();
 
@@ -284,23 +276,36 @@ OutputLogUI::showProblems()
     saveFilters();
   }
   m_needsScrollToBottom = true;
-  ImGui::SetWindowFocus("###OutputLog");
+  m_bFocusWindowRequested = true;
 }
 
 /*
  */
 void
-OutputLogUI::handleShortcuts()
+OutputLogUI::focusSearch()
 {
-  const ImGuiIO& io = ImGui::GetIO();
-  if (!io.KeyCtrl || !ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) {
-    return;
-  }
-  if (ImGui::IsKeyPressed(ImGuiKey_F, false)) {
-    m_bFocusSearch = true;
-  }
-  else if (ImGui::IsKeyPressed(ImGuiKey_L, false) && !io.WantTextInput) {
-    clearLog();
+  m_bFocusSearch = true;
+}
+
+#if USING(CH_CONSOLE)
+/*
+ */
+void
+OutputLogUI::focusCommandLine()
+{
+  m_isVisible = true;
+  m_bFocusCommand = true;
+  m_bFocusWindowRequested = true;
+}
+#endif // USING(CH_CONSOLE)
+
+/*
+ */
+void
+OutputLogUI::reportShortcutContext()
+{
+  if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) {
+    EditorCommands::setContextActive(EditorCommandContext::OutputLog);
   }
 }
 

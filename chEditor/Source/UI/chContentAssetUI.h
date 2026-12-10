@@ -44,6 +44,12 @@ class ContentAssetUI
   NODISCARD const Path&
   getCurrentFolderPath() const;
 
+  /**
+   * Starts renaming the selected folder, else the selected asset.
+   */
+  void
+  renameSelected();
+
  private:
   void
   renderDeleteConfirmationPopup();
@@ -86,11 +92,8 @@ class ContentAssetUI
   NODISCARD int32
   findRenameFocusItem() const;
 
-  /**
-   * F2 renames the selected folder, else the selected asset.
-   */
   void
-  handleRenameShortcut();
+  reportShortcutContext();
 
   /**
    * Makes the last ImGui item a drag source for the folder, so it can be moved.
