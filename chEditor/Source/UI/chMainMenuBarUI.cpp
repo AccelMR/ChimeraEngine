@@ -35,6 +35,7 @@
 #include "chAssetInspectorUI.h"
 #include "chRenderSettings.h"
 #include "chSceneAsset.h"
+#include "chStatusBarUI.h"
 #include "chStringUtils.h"
 #include "chUIHelpers.h"
 #include "chViewportGrid.h"
@@ -384,6 +385,11 @@ MainMenuBarUI::renderMainMenuBar() {
       UIHelpers::bResetLayout = true;
     }
     ImGui::SetItemTooltip("Docks every panel in its default place around the viewport");
+    if (ImGui::MenuItem(ICON_FA_GRIP_LINES "  Status Bar", nullptr, StatusBarUI::isVisible())) {
+      StatusBarUI::setVisible(!StatusBarUI::isVisible());
+    }
+    ImGui::SetItemTooltip("The bar along the bottom: scene, tasks, problems, frame rate and "
+                          "notifications");
     if (ImGui::MenuItem(ICON_FA_FILE_ALT "  Asset Inspector", nullptr,
                         AssetInspectorUI::isWindowVisible())) {
       AssetInspectorUI::setWindowVisible(!AssetInspectorUI::isWindowVisible());

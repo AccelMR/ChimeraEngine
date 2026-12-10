@@ -257,11 +257,34 @@ OutputLogUI::renderOutputLogUI()
     return;
   }
 
+  if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) {
+    m_unseenErrors = 0;
+    m_unseenWarnings = 0;
+  }
+
   handleShortcuts();
   renderToolbar();
   renderLogEntries();
 
   ImGui::End();
+}
+
+/*
+ */
+void
+OutputLogUI::showProblems()
+{
+  m_isVisible = true;
+  m_unseenErrors = 0;
+  m_unseenWarnings = 0;
+  const uint32 problemBits = kErrorBits | getLevelBit(LogVerbosity::Warning);
+  if (m_levelMask != problemBits) {
+    m_levelMask = problemBits;
+    onFilterChanged();
+    saveFilters();
+  }
+  m_needsScrollToBottom = true;
+  ImGui::SetWindowFocus("###OutputLog");
 }
 
 /*
@@ -880,6 +903,12 @@ OutputLogUI::countEntry(const LogBufferEntry& entry, bool bAdded)
     if (level < LEVEL_COUNT) {
       ++m_levelCounts[level];
     }
+    if ((getLevelBit(entry.verbosity) & kErrorBits) != 0) {
+      ++m_unseenErrors;
+    }
+    else if (entry.verbosity == LogVerbosity::Warning) {
+      ++m_unseenWarnings;
+    }
     ++m_categoryCounts[entry.category];
     return;
   }
@@ -1005,6 +1034,8 @@ OutputLogUI::clearLog()
   m_oldestSequence = m_nextSequence;
   m_levelCounts = {};
   m_categoryCounts.clear();
+  m_unseenErrors = 0;
+  m_unseenWarnings = 0;
   m_rows.clear();
   m_groupRows.clear();
   m_selectedSequence = NO_SELECTION;

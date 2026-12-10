@@ -65,8 +65,10 @@
 #include "chStringUtils.h"
 
 #include "chContentAssetUI.h"
+#include "chEditorNotifications.h"
 #include "chEditorSelection.h"
 #include "chMainMenuBarUI.h"
+#include "chStatusBarUI.h"
 #include "chOutputLogUI.h"
 #include "chSceneGraphUI.h"
 #include "chInspectorUI.h"
@@ -177,6 +179,7 @@ EditorApplication::destroyModules()
   // Its worker runs codec code and uses the codec manager.
   ImportDialog::shutDown();
   PackageDialog::shutDown();
+  EditorNotifications::shutDown();
   if (IGraphicsAPI::isStarted()) {
     IGraphicsAPI::instance().waitIdle();
   }
@@ -670,8 +673,9 @@ EditorApplication::renderUI()
   UIHelpers::newFrame();
   m_viewportTools->beginFrame();
 
-  // The menu bar first, so the dockspace takes the space under it.
+  // The menu and status bars first, so the dockspace takes the space between them.
   m_mainMenuBar->renderMainMenuBar();
+  StatusBarUI::render(*m_outputLogUI);
   renderDockSpace();
   renderViewportPanel();
   m_contentAssetUI->renderContentAssetUI();
@@ -692,6 +696,8 @@ EditorApplication::renderUI()
   ScriptDefinitionsUI::render();
   ProjectBrowserUI::renderPopup();
   EditorScene::render(m_contentAssetUI->getCurrentFolderPath());
+  // Last, so the notifications stay over every panel.
+  EditorNotifications::render();
 
   ImGui::Render();
   // Opens, closes and resizes the windows outside the main one before they are drawn.

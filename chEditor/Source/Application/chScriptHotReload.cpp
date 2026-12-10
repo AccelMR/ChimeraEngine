@@ -12,6 +12,7 @@
 #include "chAssetManager.h"
 #include "chConsoleVariable.h"
 #include "chDirectoryWatcher.h"
+#include "chEditorNotifications.h"
 #include "chEnginePaths.h"
 #include "chEventDispatcherManager.h"
 #include "chFileSystem.h"
@@ -70,7 +71,15 @@ void
 reload(HotReloadState& state, const SPtr<IAsset>& asset)
 {
   // A failure is logged by the manager, and the script keeps what it ran before.
-  static_cast<void>(ScriptManager::instance().reloadScript(asset->as<ScriptAsset>()));
+  if (ScriptManager::instance().reloadScript(asset->as<ScriptAsset>())) {
+    EditorNotifications::notifyBrief(NotificationLevel::Success, "Script reloaded",
+                                     asset->getName());
+  }
+  else {
+    EditorNotifications::notify(NotificationLevel::Error,
+                                String("Could not reload ") + asset->getName(),
+                                "It keeps running the code it had; see the Output Log.");
+  }
   // Read after the reload, which may have written the UUID line.
   state.writeTimes[asset->getUUID()] = FileSystem::getLastWriteTime(asset->getFilePath());
 }

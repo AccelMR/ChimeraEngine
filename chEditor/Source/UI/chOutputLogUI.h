@@ -57,6 +57,27 @@ class OutputLogUI
     return m_isVisible;
   }
 
+  /**
+   * Errors (and fatal errors) logged since the window last had the focus.
+   */
+  NODISCARD FORCEINLINE uint32
+  getUnseenErrorCount() const noexcept
+  {
+    return m_unseenErrors;
+  }
+
+  NODISCARD FORCEINLINE uint32
+  getUnseenWarningCount() const noexcept
+  {
+    return m_unseenWarnings;
+  }
+
+  /**
+   * Brings the window forward showing only errors and warnings.
+   */
+  void
+  showProblems();
+
  private:
   // One row of the table; with collapsing on, the first entry of a group and its size.
   struct LogRow
@@ -194,6 +215,8 @@ class OutputLogUI
   // Kept entries per verbosity and per category, updated as entries come and go.
   Array<uint32, LEVEL_COUNT> m_levelCounts{};
   Map<String, uint32> m_categoryCounts;
+  uint32 m_unseenErrors = 0;
+  uint32 m_unseenWarnings = 0;
 
   // Rows of the entries that pass the filter, oldest first.
   Vector<LogRow> m_rows;

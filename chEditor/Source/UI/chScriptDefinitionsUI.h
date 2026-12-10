@@ -17,14 +17,14 @@ namespace chEngineSDK {
  * Exists so code editors complete and check the project's scripts: when the project opens it
  * writes the LuaLS definitions of everything the engine gives scripts into
  * <Project>/Saved/ScriptDefinitions, and a .luarc.json that points LuaLS there when the
- * project has none, with a small window in the corner that says it is happening. Scripts may
+ * project has none, and says so with a notification when either file changed. Scripts may
  * live in any folder; LuaLS reads the definitions for the whole project folder.
  */
 class ScriptDefinitionsUI
 {
  public:
   /**
-   * Writes the files on the next frames that draw the UI.
+   * Writes the files on the next frame that draws the UI.
    */
   static void
   requestUpdate();
