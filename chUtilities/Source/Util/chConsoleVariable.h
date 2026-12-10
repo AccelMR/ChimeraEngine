@@ -64,8 +64,21 @@ class CH_UTILITY_EXPORT IConsoleVariable
   bool
   setFromString(StringView text, ConsoleVariableSource source);
 
+  /**
+   * Like setFromString, but also when a higher source set the value: for tools that take a
+   * layer away and give back what the layer below holds.
+   */
+  bool
+  replaceFromString(StringView text, ConsoleVariableSource source);
+
   NODISCARD virtual String
   toString() const = 0;
+
+  /**
+   * The value given in code, as the config files write it.
+   */
+  NODISCARD virtual String
+  defaultToString() const = 0;
 
   NODISCARD FORCEINLINE const String&
   getName() const noexcept
@@ -234,6 +247,12 @@ class ConsoleVariable final : public IConsoleVariable
   toString() const override
   {
     return valueToString(m_value);
+  }
+
+  NODISCARD String
+  defaultToString() const override
+  {
+    return valueToString(m_defaultValue);
   }
 
   NODISCARD StringView

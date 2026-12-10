@@ -15,6 +15,7 @@
 #include "chGameObject.h"
 #include "chITexture.h"
 #include "chImGuiRenderer.h"
+#include "chInspectorWidgetsUI.h"
 #include "chLogger.h"
 #include "chMath.h"
 #include "chScene.h"
@@ -221,44 +222,27 @@ replaceFrames(EditorState& state, Vector<SpriteAtlasFrame> frames)
 bool
 renderTextureSlot(EditorState& state)
 {
+  static const UUID kTextureTypes[] = {AssetTypeTraits<TextureAsset>::getTypeId()};
+  UUID textureId = state.atlas.getTextureId();
   bool bChanged = false;
-  const ITexture* gpuTexture = state.texture ? state.texture->getTexture().get() : nullptr;
-  const uint64 textureId = gpuTexture ? ImGuiRenderer::getTextureId(*gpuTexture) : 0;
-  constexpr float kSlotSize = 48.0f;
-  if (textureId != 0) {
-    ImGui::Image(static_cast<ImTextureID>(textureId), ImVec2(kSlotSize, kSlotSize));
-  }
-  else {
-    ImGui::Button("##noAtlasTexture", ImVec2(kSlotSize, kSlotSize));
-  }
-  const auto acceptDrop = [&]() {
-    if (!ImGui::BeginDragDropTarget()) {
-      return;
-    }
-    if (SPtr<TextureAsset> dropped = AssetDragDrop::acceptTexture()) {
-      state.texture = dropped;
-      state.atlas.setTextureId(dropped->getUUID());
+  if (InspectorWidgetsUI::assetSlot({.label = "Texture",
+                                     .typeIds = kTextureTypes,
+                                     .noneText = "None (pick a texture)",
+                                     .missingText = "Missing texture",
+                                     .bCanClear = false},
+                                    textureId)) {
+    const SPtr<IAsset> picked = InspectorWidgetsUI::loadAsset(textureId);
+    if (SPtr<TextureAsset> texture = picked ? picked->as<TextureAsset>() : nullptr) {
+      state.texture = std::move(texture);
+      state.atlas.setTextureId(textureId);
       state.bTextureChanged = true;
       bChanged = true;
     }
-    ImGui::EndDragDropTarget();
-  };
-  acceptDrop();
-  ImGui::SameLine();
-  ImGui::BeginGroup();
-  ImGui::TextUnformatted("Texture");
+  }
   if (state.texture) {
-    ImGui::TextDisabled("%s (%u x %u)", state.texture->getName(), state.texture->getWidth(),
-                        state.texture->getHeight());
+    InspectorWidgetsUI::valueRow("Texture Size", "%u x %u", state.texture->getWidth(),
+                                 state.texture->getHeight());
   }
-  else if (!state.atlas.getTextureId().isNull()) {
-    ImGui::TextDisabled("Missing texture");
-  }
-  else {
-    ImGui::TextDisabled("None (drop a texture)");
-  }
-  ImGui::EndGroup();
-  acceptDrop();
   return bChanged;
 }
 
@@ -275,7 +259,8 @@ renderImage(EditorState& state)
   }
   const float textureWidth = static_cast<float>(gpuTexture->getWidth());
   const float textureHeight = static_cast<float>(gpuTexture->getHeight());
-  ImGui::SliderFloat("Zoom", &state.zoom, 0.25f, 16.0f, "%.2fx",
+  InspectorWidgetsUI::label("Zoom");
+  ImGui::SliderFloat("##Zoom", &state.zoom, 0.25f, 16.0f, "%.2fx",
                      ImGuiSliderFlags_Logarithmic);
   const float fit = Math::max(ImGui::GetContentRegionAvail().x - 4.0f, 16.0f) / textureWidth;
   const float scale = fit * state.zoom;
@@ -346,27 +331,34 @@ renderGenerators(EditorState& state)
     return false;
   }
   int32 method = static_cast<int32>(state.method);
-  if (ImGui::Combo("Method", &method, kMethodNames, IM_ARRAYSIZE(kMethodNames))) {
+  InspectorWidgetsUI::label("Method");
+  if (ImGui::Combo("##Method", &method, kMethodNames, IM_ARRAYSIZE(kMethodNames))) {
     state.method = static_cast<FrameMethod>(method);
   }
   const Span<const uint8> pixels =
       state.texture ? state.texture->getRgba8Pixels() : Span<const uint8>();
   switch (state.method) {
     case FrameMethod::Grid:
-      ImGui::DragInt("Columns", &state.columns, 0.1f, 1, 4096, "%d",
+      InspectorWidgetsUI::label("Columns");
+      ImGui::DragInt("##Columns", &state.columns, 0.1f, 1, 4096, "%d",
                      ImGuiSliderFlags_AlwaysClamp);
-      ImGui::DragInt("Rows", &state.rows, 0.1f, 1, 4096, "%d", ImGuiSliderFlags_AlwaysClamp);
+      InspectorWidgetsUI::label("Rows");
+      ImGui::DragInt("##Rows", &state.rows, 0.1f, 1, 4096, "%d", ImGuiSliderFlags_AlwaysClamp);
       break;
     case FrameMethod::CellSize:
-      ImGui::DragInt("Cell Width", &state.cellWidth, 0.2f, 1, 16384, "%d px",
+      InspectorWidgetsUI::label("Cell Width");
+      ImGui::DragInt("##Cell Width", &state.cellWidth, 0.2f, 1, 16384, "%d px",
                      ImGuiSliderFlags_AlwaysClamp);
-      ImGui::DragInt("Cell Height", &state.cellHeight, 0.2f, 1, 16384, "%d px",
+      InspectorWidgetsUI::label("Cell Height");
+      ImGui::DragInt("##Cell Height", &state.cellHeight, 0.2f, 1, 16384, "%d px",
                      ImGuiSliderFlags_AlwaysClamp);
       break;
     case FrameMethod::FindSprites:
-      ImGui::SliderInt("Alpha Threshold", &state.alphaThreshold, 0, 254);
+      InspectorWidgetsUI::label("Alpha Threshold");
+      ImGui::SliderInt("##Alpha Threshold", &state.alphaThreshold, 0, 254);
       ImGui::SetItemTooltip("Pixels with an alpha above this are part of a sprite");
-      ImGui::DragInt("Padding", &state.padding, 0.1f, 0, 64, "%d px",
+      InspectorWidgetsUI::label("Padding");
+      ImGui::DragInt("##Padding", &state.padding, 0.1f, 0, 64, "%d px",
                      ImGuiSliderFlags_AlwaysClamp);
       if (pixels.empty()) {
         ImGui::TextDisabled("Needs an 8-bit RGBA texture with its pixels in memory.");
@@ -374,14 +366,17 @@ renderGenerators(EditorState& state)
       break;
   }
   if (state.method != FrameMethod::FindSprites) {
-    ImGui::DragInt("Margin", &state.margin, 0.1f, 0, 4096, "%d px",
+    InspectorWidgetsUI::label("Margin");
+    ImGui::DragInt("##Margin", &state.margin, 0.1f, 0, 4096, "%d px",
                    ImGuiSliderFlags_AlwaysClamp);
     ImGui::SetItemTooltip("Empty pixels around the whole sheet");
-    ImGui::DragInt("Spacing", &state.spacing, 0.1f, 0, 4096, "%d px",
+    InspectorWidgetsUI::label("Spacing");
+    ImGui::DragInt("##Spacing", &state.spacing, 0.1f, 0, 4096, "%d px",
                    ImGuiSliderFlags_AlwaysClamp);
     ImGui::SetItemTooltip("Empty pixels between cells");
   }
-  ImGui::InputText("Name Prefix", state.prefix, sizeof(state.prefix));
+  InspectorWidgetsUI::label("Name Prefix");
+  ImGui::InputText("##Name Prefix", state.prefix, sizeof(state.prefix));
 
   const bool bCanGenerate =
       state.texture && state.texture->getWidth() > 0 &&
@@ -510,14 +505,18 @@ renderFrames(EditorState& state, const SpriteAtlasAsset& asset)
   SpriteAtlasFrame& frame = frames[state.selectedFrame];
   ImGui::PushID("selectedFrame");
   StringUtils::copyToBuffer(state.frameName, frame.name);
-  ImGui::InputText("Name", state.frameName, sizeof(state.frameName));
+  InspectorWidgetsUI::label("Name");
+  ImGui::InputText("##Name", state.frameName, sizeof(state.frameName));
   if (ImGui::IsItemDeactivatedAfterEdit()) {
     frame.name = state.frameName;
     bChanged = true;
   }
-  bChanged |= ImGui::DragFloat2("Position", &frame.position.x, 1.0f, 0.0f, 100000.0f, "%.0f");
-  bChanged |= ImGui::DragFloat2("Size", &frame.size.x, 1.0f, 1.0f, 100000.0f, "%.0f");
-  bChanged |= ImGui::DragFloat2("Pivot", &frame.pivot.x, 0.01f, -10.0f, 10.0f, "%.2f");
+  InspectorWidgetsUI::label("Position");
+  bChanged |= ImGui::DragFloat2("##Position", &frame.position.x, 1.0f, 0.0f, 100000.0f, "%.0f");
+  InspectorWidgetsUI::label("Size");
+  bChanged |= ImGui::DragFloat2("##Size", &frame.size.x, 1.0f, 1.0f, 100000.0f, "%.0f");
+  InspectorWidgetsUI::label("Pivot");
+  bChanged |= ImGui::DragFloat2("##Pivot", &frame.pivot.x, 0.01f, -10.0f, 10.0f, "%.2f");
   ImGui::SetItemTooltip("(0, 0) is the bottom left corner, (1, 1) the top right one");
   ImGui::PopID();
   return bChanged;
@@ -535,12 +534,14 @@ renderAnimationDetails(EditorState& state, const SpriteAtlasAsset& asset)
   bool bChanged = false;
   ImGui::PushID("selectedAnimation");
   StringUtils::copyToBuffer(state.animationName, animation.name);
-  ImGui::InputText("Name", state.animationName, sizeof(state.animationName));
+  InspectorWidgetsUI::label("Name");
+  ImGui::InputText("##Name", state.animationName, sizeof(state.animationName));
   if (ImGui::IsItemDeactivatedAfterEdit()) {
     animation.name = state.animationName;
     bChanged = true;
   }
-  bChanged |= ImGui::Checkbox("Loop", &animation.bLoop);
+  InspectorWidgetsUI::label("Loop");
+  bChanged |= ImGui::Checkbox("##Loop", &animation.bLoop);
   ImGui::SameLine();
   ImGui::TextDisabled("%.2f s, %u steps", animation.getDuration(),
                       static_cast<uint32>(animation.frames.size()));
@@ -599,10 +600,13 @@ renderAnimationDetails(EditorState& state, const SpriteAtlasAsset& asset)
 
   if (!frames.empty() && ImGui::TreeNode("Fill From Frames")) {
     state.fillFirst = Math::min(state.fillFirst, static_cast<uint32>(frames.size() - 1));
-    SpriteAtlasEditorUI::pickFrame("First Frame", asset, state.fillFirst);
-    ImGui::DragInt("Count", &state.fillCount, 0.1f, 1, 4096, "%d",
+    InspectorWidgetsUI::label("First Frame");
+    SpriteAtlasEditorUI::pickFrame("##First Frame", asset, state.fillFirst);
+    InspectorWidgetsUI::label("Count");
+    ImGui::DragInt("##Count", &state.fillCount, 0.1f, 1, 4096, "%d",
                    ImGuiSliderFlags_AlwaysClamp);
-    ImGui::DragFloat("Frames Per Second", &state.fillRate, 0.1f, 0.1f, 240.0f, "%.1f",
+    InspectorWidgetsUI::label("Frames Per Second");
+    ImGui::DragFloat("##Frames Per Second", &state.fillRate, 0.1f, 0.1f, 240.0f, "%.1f",
                      ImGuiSliderFlags_AlwaysClamp);
     if (ImGui::Button("Replace Steps")) {
       const uint32 last =

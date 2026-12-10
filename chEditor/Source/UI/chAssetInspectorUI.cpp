@@ -14,25 +14,29 @@
 #include "chAnimationPreviewUI.h"
 #include "chAssetDragDrop.h"
 #include "chAssetManager.h"
+#include "chAssetThumbnails.h"
 #include "chAudioClipAsset.h"
 #include "chAudioManager.h"
 #include "chConsoleVariable.h"
+#include "chContentAssetUI.h"
+#include "chEditorNotifications.h"
 #include "chEngineConfig.h"
 #include "chFont.h"
 #include "chFontAsset.h"
 #include "chITexture.h"
 #include "chImGuiRenderer.h"
+#include "chInspectorWidgetsUI.h"
 #include "chLogger.h"
-#include "chMaterialInterfaceAsset.h"
 #include "chMaterialEditorUI.h"
+#include "chMaterialInterfaceAsset.h"
 #include "chMath.h"
 #include "chMesh.h"
 #include "chModel.h"
 #include "chModelAsset.h"
 #include "chRotator.h"
-#include "chSkeleton.h"
 #include "chShaderAsset.h"
 #include "chShaderHotReload.h"
+#include "chSkeleton.h"
 #include "chSkeletonAsset.h"
 #include "chSpriteAtlasAsset.h"
 #include "chSpriteAtlasEditorUI.h"
@@ -50,19 +54,43 @@ namespace chEngineSDK {
 CH_LOG_DECLARE_STATIC(AssetInspectorLog, All);
 
 namespace {
-ConsoleVariable<bool> g_cvarShowAssetInspector("Editor.ShowAssetInspector",
-                                               true,
+ConsoleVariable<bool> g_cvarShowAssetInspector("Editor.ShowAssetInspector", true,
                                                "Shows the Asset Inspector window.",
                                                "ShowAssetInspector");
 
 // Size the window gets the first time it opens; ImGui remembers it after.
 constexpr float kWindowWidth = 420.0f;
 constexpr float kWindowHeight = 560.0f;
+constexpr SIZE_T kMaxHistory = 32;
+constexpr const ANSICHAR* kUnappliedPopup = "Unapplied Changes###AssetInspectorUnapplied";
+const ImVec4 kErrorColor(1.0f, 0.4f, 0.4f, 1.0f);
+const ImVec4 kWarningColor(1.0f, 0.8f, 0.35f, 1.0f);
 
-struct InspectorState
-{
+// In Format order.
+constexpr const ANSICHAR* kFormatNames[] = {
+    "Unknown",   "RGBA8",      "BGRA8",     "BGRA8 sRGB",   "RGBA16 float", "D32 float",
+    "D24 S8",    "R8",         "RG8",       "RGBA8 sRGB",   "RGB10 A2",     "RG11 B10 float",
+    "R16 float", "RG16 float", "R32 float", "RGBA32 float", "R32 uint",     "D32 float S8",
+    "BC1",       "BC1 sRGB",   "BC4",       "BC5",          "BC7",          "BC7 sRGB"};
+static_assert(sizeof(kFormatNames) / sizeof(kFormatNames[0])
+              == static_cast<SIZE_T>(Format::COUNT));
+
+/**
+ * How the asset to show was asked for, so the history moves the right way once it shows.
+ */
+enum class Navigation { Open, Back, Forward };
+
+struct InspectorState {
   SPtr<IAsset> asset;
   bool bFocus = false;
+  // While on, opening another asset only notifies; the window stays on this one.
+  bool bLocked = false;
+  Vector<UUID> backHistory;
+  Vector<UUID> forwardHistory;
+  // Waits for the answer to the question about unapplied changes.
+  SPtr<IAsset> pendingAsset;
+  Navigation pendingNavigation = Navigation::Open;
+  bool bAskUnapplied = false;
   // Built when an asset opens, so drawing it every frame walks nothing else: the children
   // of each bone (skeletons only store parents) and the clips that fit a model.
   Vector<Vector<uint32>> boneChildren;
@@ -83,23 +111,92 @@ getState()
   return state;
 }
 
+/**
+ * The settings being edited for the font shown, applied only on Apply: making the font again
+ * draws its glyphs again, which is too slow for every drag of a slider.
+ */
+struct FontEditState {
+  UUID asset = UUID::null();
+  FontSettings settings;
+  ANSICHAR preloadCharacters[1024] = "";
+};
+
+FontEditState&
+getFontEditState()
+{
+  static FontEditState s_state;
+  return s_state;
+}
+
+/**
+ * The settings being edited for the clip shown, applied only on Apply (a new clip is decoded
+ * again), and the voice of the preview.
+ */
+struct AudioEditState {
+  UUID asset = UUID::null();
+  AudioClipSettings settings;
+  AudioVoice preview;
+};
+
+AudioEditState&
+getAudioEditState()
+{
+  static AudioEditState s_state;
+  return s_state;
+}
+
+void
+stopAudioPreview()
+{
+  AudioEditState& state = getAudioEditState();
+  if (AudioManager::isStarted()) {
+    AudioManager::instance().stop(state.preview);
+  }
+  state.preview = {};
+}
+
+NODISCARD bool
+sameSettings(const FontSettings& a, const FontSettings& b)
+{
+  return a.mode == b.mode && a.rasterSize == b.rasterSize && a.sdfSpread == b.sdfSpread
+         && a.bPreloadAscii == b.bPreloadAscii && a.bPreloadLatin1 == b.bPreloadLatin1
+         && a.preloadCharacters == b.preloadCharacters;
+}
+
+NODISCARD bool
+sameSettings(const AudioClipSettings& a, const AudioClipSettings& b)
+{
+  return a.loadMode == b.loadMode && a.bus == b.bus && a.volume == b.volume
+         && a.maxVoices == b.maxVoices;
+}
+
+const ANSICHAR*
+getFormatName(Format format)
+{
+  const uint32 index = static_cast<uint32>(format);
+  return index < static_cast<uint32>(Format::COUNT) ? kFormatNames[index] : "Unknown";
+}
+
 /*
- * A row that can be dragged like the asset in the Content Browser, and opens it here on a
- * double click.
+ * Shows the asset without letting it change: a click opens it and it drags like the asset
+ * in the Content Browser.
  */
 void
-renderAssetRow(const SPtr<IAsset>& asset)
+renderReadOnlySlot(const ANSICHAR* label, UUID assetId, const ANSICHAR* missingText)
 {
-  const chUIHelpers::AssetIcon icon = chUIHelpers::UIHelpers::getIconFromAssetType(asset);
-  ImGui::PushID(asset.get());
-  ImGui::Selectable("##row", false, ImGuiSelectableFlags_AllowDoubleClick);
-  AssetDragDrop::source(*asset);
-  if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
-    AssetInspectorUI::open(asset);
-  }
-  ImGui::SameLine(0.0f, 0.0f);
-  ImGui::Text("%s  %s", icon.icon, asset->getName());
-  ImGui::PopID();
+  CH_PARAMETER_UNUSED(InspectorWidgetsUI::assetSlot(
+      {.label = label, .missingText = missingText, .bReadOnly = true}, assetId));
+}
+
+/*
+ * A line in yellow under settings that wait for Apply.
+ */
+void
+renderUnappliedNote(const ANSICHAR* text)
+{
+  ImGui::PushStyleColor(ImGuiCol_Text, kWarningColor);
+  ImGui::TextWrapped(ICON_FA_EXCLAMATION_TRIANGLE "  %s", text);
+  ImGui::PopStyleColor();
 }
 
 /*
@@ -141,7 +238,7 @@ void
 renderSkeleton(const Skeleton& skeleton)
 {
   const Vector<SkeletonBone>& bones = skeleton.getBones();
-  ImGui::Text(ICON_FA_BONE "  %u bones", skeleton.getBoneCount());
+  InspectorWidgetsUI::valueRow("Bones", "%u", skeleton.getBoneCount());
   if (!ImGui::TreeNodeEx(ICON_FA_SITEMAP "  Bones###Bones", ImGuiTreeNodeFlags_DefaultOpen)) {
     return;
   }
@@ -158,11 +255,11 @@ renderSkeleton(const Skeleton& skeleton)
 void
 renderAnimationClip(const AnimationClip& clip)
 {
-  ImGui::Text("Duration: %.2f s", clip.getDuration());
-  ImGui::Text("Keys: %u, %.1f per second", clip.getFrameCount(), clip.getSampleRate());
+  InspectorWidgetsUI::valueRow("Duration", "%.2f s", clip.getDuration());
+  InspectorWidgetsUI::valueRow("Keys", "%u, %.1f per second", clip.getFrameCount(),
+                               clip.getSampleRate());
   if (!clip.getSkeletonId().isNull()) {
-    const SPtr<IAsset> skeleton = AssetManager::instance().getAsset(clip.getSkeletonId());
-    ImGui::Text(ICON_FA_BONE "  Skeleton: %s", skeleton ? skeleton->getName() : "(missing)");
+    renderReadOnlySlot("Skeleton", clip.getSkeletonId(), "Missing skeleton");
   }
 
   const Vector<AnimationTrack>& tracks = clip.getTracks();
@@ -187,19 +284,27 @@ renderAnimationClip(const AnimationClip& clip)
 /*
  */
 void
-renderTexture(const ITexture& texture)
+renderTextureImage(const ITexture& texture)
 {
-  ImGui::Text("%u x %u, %u mips, format %u", texture.getWidth(), texture.getHeight(),
-              texture.getMipLevels(), static_cast<uint32>(texture.getFormat()));
   const uint64 textureId = ImGuiRenderer::getTextureId(texture);
   if (textureId == 0) {
     return;
   }
   // As wide as the window, keeping the image's proportions.
   const float width = Math::max(ImGui::GetContentRegionAvail().x, 1.0f);
-  const float aspect = static_cast<float>(texture.getHeight()) /
-                       static_cast<float>(Math::max(texture.getWidth(), 1u));
+  const float aspect = static_cast<float>(texture.getHeight())
+                       / static_cast<float>(Math::max(texture.getWidth(), 1u));
   ImGui::Image(static_cast<ImTextureID>(textureId), ImVec2(width, width * aspect));
+}
+
+/*
+ */
+void
+renderTextureInfo(const ITexture& texture)
+{
+  InspectorWidgetsUI::valueRow("Size", "%u x %u", texture.getWidth(), texture.getHeight());
+  InspectorWidgetsUI::valueRow("Mips", "%u", texture.getMipLevels());
+  InspectorWidgetsUI::valueRowText("Format", getFormatName(texture.getFormat()));
 }
 
 /*
@@ -208,40 +313,31 @@ void
 renderModel(const Model& model)
 {
   const InspectorState& state = getState();
-  ImGui::Text("Nodes: %u, meshes: %u", model.getNodeCount(), model.getMeshCount());
-  ImGui::Text("Vertices: %u, triangles: %u", state.modelVertices, state.modelTriangles);
+  InspectorWidgetsUI::valueRow("Nodes", "%u", model.getNodeCount());
+  InspectorWidgetsUI::valueRow("Meshes", "%u", model.getMeshCount());
+  InspectorWidgetsUI::valueRow("Vertices", "%u", state.modelVertices);
+  InspectorWidgetsUI::valueRow("Triangles", "%u", state.modelTriangles);
   if (model.hasSkeleton()) {
-    const SPtr<SkeletonAsset>& skeleton = model.getSkeleton();
-    if (skeleton) {
-      ImGui::TextUnformatted("Skeleton:");
-      renderAssetRow(skeleton);
-    }
-    else {
-      ImGui::TextUnformatted(ICON_FA_BONE "  Skeleton: (missing)");
-    }
+    renderReadOnlySlot("Skeleton", model.getSkeletonId(), "Missing skeleton");
   }
 
-  if (ImGui::TreeNodeEx(ICON_FA_PALETTE "  Materials###Materials",
-                        ImGuiTreeNodeFlags_DefaultOpen)) {
-    for (const ModelMaterialSlot& slot : model.getMaterialSlots()) {
-      if (slot.material) {
-        renderAssetRow(slot.material);
-      }
-      else {
-        ImGui::TextDisabled("%s (missing)", slot.name.c_str());
-      }
-    }
-    ImGui::TreePop();
+  ImGui::SeparatorText("Materials");
+  int32 slotIndex = 0;
+  for (const ModelMaterialSlot& slot : model.getMaterialSlots()) {
+    ImGui::PushID(slotIndex++);
+    renderReadOnlySlot(slot.name.c_str(), slot.materialId, "Missing material");
+    ImGui::PopID();
   }
 
-  if (!state.modelClips.empty() &&
-      ImGui::TreeNodeEx(ICON_FA_FILM "  Animations###Animations",
-                        ImGuiTreeNodeFlags_DefaultOpen)) {
-    ImGui::TextDisabled("Drag one onto the model in the Object Inspector.");
-    for (const SPtr<IAsset>& clip : state.modelClips) {
-      renderAssetRow(clip);
-    }
-    ImGui::TreePop();
+  if (state.modelClips.empty()) {
+    return;
+  }
+  ImGui::SeparatorText("Animations");
+  ImGui::TextDisabled("Drag one onto the model's Animator in the Object Inspector.");
+  for (const SPtr<IAsset>& clip : state.modelClips) {
+    ImGui::PushID(clip.get());
+    renderReadOnlySlot("", clip->getUUID(), "Missing clip");
+    ImGui::PopID();
   }
 }
 
@@ -269,27 +365,6 @@ prepareTextureCook(InspectorState& state, const TextureAsset& texture)
   }
 }
 
-const ANSICHAR*
-getCookFormatName(Format format)
-{
-  switch (format) {
-  case Format::BC1_RGBA_UNORM:
-    return "BC1";
-  case Format::BC1_RGBA_SRGB:
-    return "BC1 sRGB";
-  case Format::BC4_UNORM:
-    return "BC4";
-  case Format::BC5_UNORM:
-    return "BC5";
-  case Format::BC7_UNORM:
-    return "BC7";
-  case Format::BC7_SRGB:
-    return "BC7 sRGB";
-  default:
-    return "uncompressed";
-  }
-}
-
 /*
  * The compression combo of a texture and what it gives in packages. A change is saved at
  * once, like the other asset settings of this window.
@@ -299,7 +374,12 @@ renderTextureCompression(InspectorState& state, const SPtr<TextureAsset>& textur
 {
   const TextureCompression current = texture->getCompression();
   const String currentName(TextureCooker::getCompressionName(current));
-  if (ImGui::BeginCombo("Compression", currentName.c_str())) {
+  InspectorWidgetsUI::label(
+      "Compression", "How Package Project compresses this texture. Auto: BC7 for color, "
+                     "BC5 for normal maps, BC4 for gray linear images; textures without "
+                     "mips (sprites, UI) stay as they are. The editor always shows it "
+                     "uncompressed.");
+  if (ImGui::BeginCombo("##Compression", currentName.c_str())) {
     for (uint32 i = 0; i < static_cast<uint32>(TextureCompression::COUNT); ++i) {
       const auto value = static_cast<TextureCompression>(i);
       const String name(TextureCooker::getCompressionName(value));
@@ -313,26 +393,20 @@ renderTextureCompression(InspectorState& state, const SPtr<TextureAsset>& textur
     }
     ImGui::EndCombo();
   }
-  if (ImGui::IsItemHovered()) {
-    ImGui::SetTooltip("%s",
-                      "How Package Project compresses this texture. Auto: BC7 for color, BC5 "
-                      "for normal maps, BC4 for gray linear images; textures without mips "
-                      "(sprites, UI) stay as they are. The editor always shows it "
-                      "uncompressed.");
-  }
 
   constexpr float kMegabyte = 1024.0f * 1024.0f;
   const float sizeNow = static_cast<float>(state.textureSize) / kMegabyte;
   if (state.textureCook.format == Format::Unknown) {
     const String reason(state.textureCook.reason);
-    ImGui::TextDisabled("In packages: as it is, %.2f MB (%s)", sizeNow, reason.c_str());
+    InspectorWidgetsUI::valueRow("In Packages", "As it is, %.2f MB", sizeNow);
+    ImGui::SetItemTooltip("%s", reason.c_str());
     return;
   }
-  ImGui::TextDisabled("In packages: %s, %.2f MB (now %.2f MB)",
-                      getCookFormatName(state.textureCook.format),
-                      static_cast<float>(state.textureCookSize) / kMegabyte, sizeNow);
+  InspectorWidgetsUI::valueRow("In Packages", "%s, %.2f MB (now %.2f MB)",
+                               getFormatName(state.textureCook.format),
+                               static_cast<float>(state.textureCookSize) / kMegabyte, sizeNow);
   if (current == TextureCompression::Auto) {
-    ImGui::TextDisabled("BC5 instead when a packaged material uses it as its normal map.");
+    ImGui::SetItemTooltip("BC5 instead when a packaged material uses it as its normal map.");
   }
 }
 
@@ -378,58 +452,74 @@ prepare(InspectorState& state)
                                 state.modelClips);
 }
 
-/**
- * The settings being edited for the font shown, applied only on Apply: making the font again
- * draws its glyphs again, which is too slow for every drag of a slider.
+/*
  */
-struct FontEditState
+void
+applyFont(const SPtr<FontAsset>& asset)
 {
-  UUID asset = UUID::null();
-  FontSettings settings;
-  ANSICHAR preloadCharacters[1024] = "";
-};
-
-FontEditState&
-getFontEditState()
-{
-  static FontEditState s_state;
-  return s_state;
+  FontEditState& state = getFontEditState();
+  asset->setSettings(state.settings);
+  if (!AssetManager::instance().saveAsset(asset)) {
+    CH_LOG_ERROR(AssetInspectorLog, "Could not save font {0}.", asset->getName());
+  }
+  // Read back, since the font keeps its values in range.
+  state.asset = UUID::null();
 }
 
-/**
- * The settings being edited for the clip shown, applied only on Apply (a new clip is decoded
- * again), and the voice of the preview.
+/*
  */
-struct AudioEditState
+void
+applyAudioClip(const SPtr<AudioClipAsset>& asset)
 {
-  UUID asset = UUID::null();
-  AudioClipSettings settings;
-  AudioVoice preview;
-};
+  AudioEditState& state = getAudioEditState();
+  stopAudioPreview();
+  asset->setSettings(state.settings);
+  if (!AssetManager::instance().saveAsset(asset)) {
+    CH_LOG_ERROR(AssetInspectorLog, "Could not save audio clip {0}.", asset->getName());
+  }
+  state.asset = UUID::null();
+}
 
-AudioEditState&
-getAudioEditState()
+/*
+ * True when the asset shown has settings edited and not applied yet.
+ */
+NODISCARD bool
+hasUnappliedChanges(const SPtr<IAsset>& asset)
 {
-  static AudioEditState s_state;
-  return s_state;
+  if (!asset) {
+    return false;
+  }
+  if (const SPtr<FontAsset> font = asset->as<FontAsset>()) {
+    const FontEditState& state = getFontEditState();
+    return state.asset == font->getUUID()
+           && !sameSettings(state.settings, font->getSettings());
+  }
+  if (const SPtr<AudioClipAsset> audio = asset->as<AudioClipAsset>()) {
+    const AudioEditState& state = getAudioEditState();
+    return state.asset == audio->getUUID() && audio->getClip()
+           && !sameSettings(state.settings, audio->getClip()->getSettings());
+  }
+  return false;
+}
+
+/*
+ */
+void
+applyUnappliedChanges(const SPtr<IAsset>& asset)
+{
+  if (const SPtr<FontAsset> font = asset->as<FontAsset>()) {
+    applyFont(font);
+  }
+  else if (const SPtr<AudioClipAsset> audio = asset->as<AudioClipAsset>()) {
+    applyAudioClip(audio);
+  }
 }
 
 void
-stopAudioPreview()
+discardUnappliedChanges()
 {
-  AudioEditState& state = getAudioEditState();
-  if (AudioManager::isStarted()) {
-    AudioManager::instance().stop(state.preview);
-  }
-  state.preview = {};
-}
-
-NODISCARD bool
-sameSettings(const FontSettings& a, const FontSettings& b)
-{
-  return a.mode == b.mode && a.rasterSize == b.rasterSize && a.sdfSpread == b.sdfSpread &&
-         a.bPreloadAscii == b.bPreloadAscii && a.bPreloadLatin1 == b.bPreloadLatin1 &&
-         a.preloadCharacters == b.preloadCharacters;
+  getFontEditState().asset = UUID::null();
+  getAudioEditState().asset = UUID::null();
 }
 
 /*
@@ -446,9 +536,11 @@ renderFont(const SPtr<FontAsset>& asset)
 
   const SPtr<Font>& font = asset->getFont();
   if (font) {
-    ImGui::Text("%u glyphs drawn, atlas %u x %u, file %u KB", font->getGlyphCount(),
-                font->getAtlasWidth(), font->getAtlasHeight(),
-                static_cast<uint32>(font->getFontData().size() / 1024));
+    InspectorWidgetsUI::valueRow("Glyphs Drawn", "%u", font->getGlyphCount());
+    InspectorWidgetsUI::valueRow("Atlas", "%u x %u", font->getAtlasWidth(),
+                                 font->getAtlasHeight());
+    InspectorWidgetsUI::valueRow("File Size", "%u KB",
+                                 static_cast<uint32>(font->getFontData().size() / 1024));
   }
   else {
     ImGui::TextDisabled("The file is not a font.");
@@ -458,48 +550,52 @@ renderFont(const SPtr<FontAsset>& asset)
   static constexpr const ANSICHAR* kModes[] = {"SDF (sharp at any size, outlines)",
                                                "Pixel (one size, point filter)"};
   int32 mode = static_cast<int32>(state.settings.mode);
-  if (ImGui::Combo("Mode", &mode, kModes, 2)) {
+  InspectorWidgetsUI::label("Mode");
+  if (ImGui::Combo("##Mode", &mode, kModes, 2)) {
     state.settings.mode = static_cast<FontRenderMode>(mode);
   }
   int32 rasterSize = static_cast<int32>(state.settings.rasterSize);
-  if (ImGui::SliderInt("Raster Size", &rasterSize, FontSettings::MIN_RASTER_SIZE,
+  InspectorWidgetsUI::label("Raster Size",
+                            "Pixels the glyphs are drawn at: a pixel font's own size, or the "
+                            "detail of an SDF font (48 is plenty)");
+  if (ImGui::SliderInt("##RasterSize", &rasterSize, FontSettings::MIN_RASTER_SIZE,
                        FontSettings::MAX_RASTER_SIZE)) {
     state.settings.rasterSize = static_cast<uint32>(rasterSize);
   }
-  ImGui::SetItemTooltip("Pixels the glyphs are drawn at: a pixel font's own size, or the "
-                        "detail of an SDF font (48 is plenty)");
   if (state.settings.mode == FontRenderMode::Sdf) {
     int32 spread = static_cast<int32>(state.settings.sdfSpread);
-    if (ImGui::SliderInt("SDF Spread", &spread, 1, FontSettings::MAX_SDF_SPREAD)) {
+    InspectorWidgetsUI::label("SDF Spread",
+                              "Pixels of distance around each glyph: the widest outline it "
+                              "can draw");
+    if (ImGui::SliderInt("##SdfSpread", &spread, 1, FontSettings::MAX_SDF_SPREAD)) {
       state.settings.sdfSpread = static_cast<uint32>(spread);
     }
-    ImGui::SetItemTooltip("Pixels of distance around each glyph: the widest outline it can "
-                          "draw");
   }
-  ImGui::Checkbox("Preload ASCII", &state.settings.bPreloadAscii);
-  ImGui::Checkbox("Preload Latin-1", &state.settings.bPreloadLatin1);
-  if (ImGui::InputText("More Characters", state.preloadCharacters,
+  InspectorWidgetsUI::label("Preload ASCII");
+  ImGui::Checkbox("##PreloadAscii", &state.settings.bPreloadAscii);
+  InspectorWidgetsUI::label("Preload Latin-1");
+  ImGui::Checkbox("##PreloadLatin1", &state.settings.bPreloadLatin1);
+  InspectorWidgetsUI::label(
+      "More Characters", "Drawn when the font loads, so the first frame that shows them "
+                         "does not have to. Any character is drawn when first used anyway.");
+  if (ImGui::InputText("##MoreCharacters", state.preloadCharacters,
                        sizeof(state.preloadCharacters))) {
     state.settings.preloadCharacters = state.preloadCharacters;
   }
-  ImGui::SetItemTooltip("Drawn when the font loads, so the first frame that shows them does "
-                        "not have to. Any character is drawn when first used anyway.");
 
   const bool bChanged = !sameSettings(state.settings, asset->getSettings());
   ImGui::BeginDisabled(!bChanged);
   if (ImGui::Button(ICON_FA_CHECK "  Apply")) {
-    asset->setSettings(state.settings);
-    if (!AssetManager::instance().saveAsset(asset)) {
-      CH_LOG_ERROR(AssetInspectorLog, "Could not save font {0}.", asset->getName());
-    }
-    // Read back, since the font keeps its values in range.
-    state.asset = UUID::null();
+    applyFont(asset);
   }
   ImGui::SameLine();
   if (ImGui::Button("Revert")) {
     state.asset = UUID::null();
   }
   ImGui::EndDisabled();
+  if (bChanged) {
+    renderUnappliedNote("Unapplied changes: the font keeps its old glyphs until Apply.");
+  }
 
   if (!font) {
     return;
@@ -508,7 +604,7 @@ renderFont(const SPtr<FontAsset>& asset)
   ImGui::TextDisabled("One channel, shown in red; glyphs are added as texts use them.");
   CH_PARAMETER_UNUSED(font->prepareGpuAtlas());
   if (font->getAtlasTexture()) {
-    renderTexture(*font->getAtlasTexture());
+    renderTextureImage(*font->getAtlasTexture());
   }
 }
 
@@ -522,42 +618,42 @@ renderShaderValue(const ShaderParameter& parameter, Vector4& value, bool& bSave)
   const bool bRange = parameter.minimum < parameter.maximum;
   bool bChanged = false;
   switch (parameter.type) {
-    case ShaderParameterType::Float:
-      bChanged = bRange ? ImGui::SliderFloat(parameter.name.c_str(), &value.x, parameter.minimum,
-                                             parameter.maximum)
-                        : ImGui::DragFloat(parameter.name.c_str(), &value.x, 0.01f);
-      break;
-    case ShaderParameterType::Int: {
-      int32 number = static_cast<int32>(value.x);
-      bChanged = bRange ? ImGui::SliderInt(parameter.name.c_str(), &number,
-                                           static_cast<int32>(parameter.minimum),
-                                           static_cast<int32>(parameter.maximum))
-                        : ImGui::DragInt(parameter.name.c_str(), &number);
-      value.x = static_cast<float>(number);
-      break;
+  case ShaderParameterType::Float:
+    bChanged =
+        bRange ? ImGui::SliderFloat("##value", &value.x, parameter.minimum, parameter.maximum)
+               : ImGui::DragFloat("##value", &value.x, 0.01f);
+    break;
+  case ShaderParameterType::Int: {
+    int32 number = static_cast<int32>(value.x);
+    bChanged =
+        bRange ? ImGui::SliderInt("##value", &number, static_cast<int32>(parameter.minimum),
+                                  static_cast<int32>(parameter.maximum))
+               : ImGui::DragInt("##value", &number);
+    value.x = static_cast<float>(number);
+    break;
+  }
+  case ShaderParameterType::Bool: {
+    bool bValue = value.x != 0.0f;
+    if (ImGui::Checkbox("##value", &bValue)) {
+      value.x = bValue ? 1.0f : 0.0f;
+      bSave = true;
+      return true;
     }
-    case ShaderParameterType::Bool: {
-      bool bValue = value.x != 0.0f;
-      if (ImGui::Checkbox(parameter.name.c_str(), &bValue)) {
-        value.x = bValue ? 1.0f : 0.0f;
-        bSave = true;
-        return true;
-      }
-      return false;
-    }
-    case ShaderParameterType::Float2:
-      bChanged = ImGui::DragFloat2(parameter.name.c_str(), &value.x, 0.01f);
-      break;
-    case ShaderParameterType::Float3:
-      bChanged = ImGui::DragFloat3(parameter.name.c_str(), &value.x, 0.01f);
-      break;
-    case ShaderParameterType::Float4:
-      bChanged = ImGui::DragFloat4(parameter.name.c_str(), &value.x, 0.01f);
-      break;
-    case ShaderParameterType::Color:
-    case ShaderParameterType::COUNT:
-      bChanged = ImGui::ColorEdit4(parameter.name.c_str(), &value.x, ImGuiColorEditFlags_Float);
-      break;
+    return false;
+  }
+  case ShaderParameterType::Float2:
+    bChanged = ImGui::DragFloat2("##value", &value.x, 0.01f);
+    break;
+  case ShaderParameterType::Float3:
+    bChanged = ImGui::DragFloat3("##value", &value.x, 0.01f);
+    break;
+  case ShaderParameterType::Float4:
+    bChanged = ImGui::DragFloat4("##value", &value.x, 0.01f);
+    break;
+  case ShaderParameterType::Color:
+  case ShaderParameterType::COUNT:
+    bChanged = ImGui::ColorEdit4("##value", &value.x, ImGuiColorEditFlags_Float);
+    break;
   }
   bSave |= ImGui::IsItemDeactivatedAfterEdit();
   return bChanged;
@@ -571,88 +667,54 @@ void
 renderSpriteMaterial(const SPtr<SpriteMaterialAsset>& material)
 {
   bool bSave = false;
-  const SPtr<ShaderAsset>& shader = material->getShader();
-  ImGui::TextUnformatted("Shader");
-  ImGui::SameLine();
-  const ANSICHAR* shaderName =
-      shader ? shader->getName()
-             : (material->getShaderId().isNull() ? "None (drop a sprite shader)"
-                                                 : "Missing shader");
-  if (ImGui::Button(shaderName, ImVec2(-FLT_MIN, 0.0f))) {
-    ImGui::OpenPopup("PickSpriteShader");
-  }
-  ImGui::SetItemTooltip("A .hlsl with // CH_SHADER Sprite, imported into the project");
-  SPtr<ShaderAsset> picked;
-  if (ImGui::BeginDragDropTarget()) {
-    const SPtr<IAsset> dragged = AssetDragDrop::peekAnyAsset();
-    if (dragged && dragged->isTypeOf<ShaderAsset>()) {
-      if (const SPtr<IAsset> dropped = AssetDragDrop::acceptAnyAsset()) {
-        picked = dropped->as<ShaderAsset>();
-      }
-    }
-    ImGui::EndDragDropTarget();
-  }
-  if (ImGui::BeginPopup("PickSpriteShader")) {
-    static Vector<SPtr<IAsset>> s_shaders;
-    if (ImGui::IsWindowAppearing()) {
-      s_shaders.clear();
-      AssetManager::instance().getAssetsOfType(AssetTypeTraits<ShaderAsset>::getTypeId(),
-                                               s_shaders);
-    }
-    if (s_shaders.empty()) {
-      ImGui::TextDisabled("The project has no shaders; import a .hlsl file");
-    }
-    for (const SPtr<IAsset>& asset : s_shaders) {
-      if (ImGui::Selectable(asset->getName())) {
-        picked = asset->as<ShaderAsset>();
-      }
-      ImGui::SetItemTooltip("%s", asset->getAssetPath());
-    }
-    ImGui::EndPopup();
-  }
-  if (picked) {
-    if (!picked->isLoaded()) {
-      static_cast<void>(AssetManager::instance().syncLoadAsset(picked));
-    }
-    bSave |= material->setShader(picked);
+  static const UUID kShaderTypes[] = {AssetTypeTraits<ShaderAsset>::getTypeId()};
+  UUID shaderId = material->getShaderId();
+  if (InspectorWidgetsUI::assetSlot({.label = "Shader",
+                                     .typeIds = kShaderTypes,
+                                     .noneText = "None (pick a sprite shader)",
+                                     .missingText = "Missing shader",
+                                     .tooltip = "A .hlsl with // CH_SHADER Sprite, imported "
+                                                "into the project"},
+                                    shaderId)) {
+    const SPtr<IAsset> picked = InspectorWidgetsUI::loadAsset(shaderId);
+    bSave |= material->setShader(picked ? picked->as<ShaderAsset>() : nullptr);
   }
 
+  const SPtr<ShaderAsset>& shader = material->getShader();
   if (!shader) {
     ImGui::TextDisabled("Sprites using it draw as the engine draws them until it has a "
                         "shader.");
   }
   else {
     if (shader->getKind() != ShaderAssetKind::Sprite) {
-      ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f),
-                         "Not a sprite shader; add // CH_SHADER Sprite to it.");
+      ImGui::TextColored(kErrorColor, "Not a sprite shader; add // CH_SHADER Sprite to it.");
     }
     if (!shader->getCompileError().empty()) {
-      ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f),
+      ImGui::TextColored(kErrorColor,
                          "The shader's last compile failed; see its Asset Inspector.");
     }
     ImGui::SeparatorText("Values");
     if (shader->getParameters().empty()) {
       ImGui::TextDisabled("The shader declares no CH_PARAM values.");
     }
+    const float resetWidth = ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.x;
     for (const ShaderParameter& parameter : shader->getParameters()) {
       ImGui::PushID(parameter.name.c_str());
       const ShaderValueOverride* entry = material->findOverride(parameter.name);
       Vector4 value = entry ? entry->value : parameter.defaultValue;
-      ImGui::SetNextItemWidth(ImGui::CalcItemWidth() - ImGui::GetFrameHeight() -
-                              ImGui::GetStyle().ItemSpacing.x);
+      InspectorWidgetsUI::label(parameter.name.c_str(), parameter.tooltip.empty()
+                                                            ? nullptr
+                                                            : parameter.tooltip.c_str());
+      ImGui::SetNextItemWidth(Math::max(ImGui::GetContentRegionAvail().x - resetWidth, 1.0f));
       if (renderShaderValue(parameter, value, bSave)) {
         static_cast<void>(material->setValue(parameter.name, value));
       }
-      if (!parameter.tooltip.empty()) {
-        ImGui::SetItemTooltip("%s", parameter.tooltip.c_str());
-      }
       if (entry) {
         ImGui::SameLine();
-        if (ImGui::SmallButton(ICON_FA_UNDO)) {
+        if (InspectorWidgetsUI::iconButton(ICON_FA_UNDO, "Back to the shader's default")) {
           material->resetValue(parameter.name);
           bSave = true;
         }
-        ImGui::SetItemTooltip("Back to the shader's default");
       }
       ImGui::PopID();
     }
@@ -670,32 +732,26 @@ renderShader(const SPtr<ShaderAsset>& asset)
 {
   const String& error = asset->getCompileError();
   if (!error.empty()) {
-    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.4f, 0.4f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_Text, kErrorColor);
     ImGui::TextWrapped("The last compile failed; the asset keeps the code that worked.");
     ImGui::TextWrapped("%s", error.c_str());
     ImGui::PopStyleColor();
   }
 
-  const AssetEditorData& editorData = asset->getEditorData();
-  ImGui::Text("Post-process, %s",
-              asset->getStage() == PostProcessStage::BeforeTonemap
-                  ? "before the tonemap (linear HDR)"
-                  : "after the tonemap (final image)");
-  if (!editorData.sourceFile.empty()) {
-    ImGui::TextWrapped("Source: %s", editorData.sourceFile.toString().c_str());
-    if (ImGui::Button(ICON_FA_SYNC "  Compile Again")) {
-      static_cast<void>(ShaderHotReload::compileAgain(asset));
-    }
-    ImGui::SetItemTooltip("Compiles the source now; it also compiles by itself when the "
-                          "file or one it includes is saved");
-    ImGui::SameLine();
-    if (ImGui::Button(ICON_FA_EDIT "  Open Source")) {
-      chUIHelpers::UIHelpers::openScript(editorData.sourceFile);
-    }
+  if (asset->getKind() == ShaderAssetKind::Sprite) {
+    InspectorWidgetsUI::valueRowText("Kind", "Sprite material shader");
+  }
+  else {
+    InspectorWidgetsUI::valueRowText("Kind", "Post-process");
+    InspectorWidgetsUI::valueRowText("Stage",
+                                     asset->getStage() == PostProcessStage::BeforeTonemap
+                                         ? "Before the tonemap (linear HDR)"
+                                         : "After the tonemap (final image)");
   }
   const Vector<Path>& includes = asset->getIncludedFiles();
-  if (!includes.empty() &&
-      ImGui::TreeNode("##Includes", "Includes (%u)", static_cast<uint32>(includes.size()))) {
+  if (!includes.empty()
+      && ImGui::TreeNode("##Includes", "Includes (%u)",
+                         static_cast<uint32>(includes.size()))) {
     for (const Path& file : includes) {
       ImGui::TextUnformatted(file.toString().c_str());
     }
@@ -705,13 +761,14 @@ renderShader(const SPtr<ShaderAsset>& asset)
   ImGui::SeparatorText("Code");
   for (const ShaderBinary& binary : asset->getData().binaries) {
     if (binary.vertexCode.empty()) {
-      ImGui::Text("%s: pixel %.1f KB, the engine's vertex shader", binary.format.c_str(),
-                  static_cast<float>(binary.pixelCode.size()) / 1024.0f);
+      InspectorWidgetsUI::valueRow(binary.format.c_str(),
+                                   "Pixel %.1f KB, the engine's vertex shader",
+                                   static_cast<float>(binary.pixelCode.size()) / 1024.0f);
     }
     else {
-      ImGui::Text("%s: pixel %.1f KB, vertex %.1f KB", binary.format.c_str(),
-                  static_cast<float>(binary.pixelCode.size()) / 1024.0f,
-                  static_cast<float>(binary.vertexCode.size()) / 1024.0f);
+      InspectorWidgetsUI::valueRow(binary.format.c_str(), "Pixel %.1f KB, vertex %.1f KB",
+                                   static_cast<float>(binary.pixelCode.size()) / 1024.0f,
+                                   static_cast<float>(binary.vertexCode.size()) / 1024.0f);
     }
   }
 
@@ -722,8 +779,8 @@ renderShader(const SPtr<ShaderAsset>& asset)
     return;
   }
   if (!ImGui::BeginTable("##ShaderParameters", 4,
-                         ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV |
-                             ImGuiTableFlags_SizingStretchProp)) {
+                         ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV
+                             | ImGuiTableFlags_SizingStretchProp)) {
     return;
   }
   ImGui::TableSetupColumn("Name");
@@ -765,13 +822,6 @@ renderShader(const SPtr<ShaderAsset>& asset)
   ImGui::EndTable();
 }
 
-NODISCARD bool
-sameSettings(const AudioClipSettings& a, const AudioClipSettings& b)
-{
-  return a.loadMode == b.loadMode && a.bus == b.bus && a.volume == b.volume &&
-         a.maxVoices == b.maxVoices;
-}
-
 /*
  */
 void
@@ -792,16 +842,19 @@ renderAudioClip(const SPtr<AudioClipAsset>& asset)
   }
 
   const AudioClipInfo& info = clip->getInfo();
-  ImGui::Text("%.2f s, %u %s, %u Hz, file %u KB", info.getDuration(), info.channels,
-              info.channels == 1 ? "channel" : "channels", info.sampleRate,
-              static_cast<uint32>(clip->getEncodedData().size() / 1024));
+  InspectorWidgetsUI::valueRow("Duration", "%.2f s", info.getDuration());
+  InspectorWidgetsUI::valueRow("Channels", "%u", info.channels);
+  InspectorWidgetsUI::valueRow("Sample Rate", "%u Hz", info.sampleRate);
+  InspectorWidgetsUI::valueRow("File Size", "%u KB",
+                               static_cast<uint32>(clip->getEncodedData().size() / 1024));
   if (!clip->isStreamed()) {
-    ImGui::TextDisabled("Decoded in memory: %u KB",
-                        static_cast<uint32>(clip->getSamples().size_bytes() / 1024));
+    InspectorWidgetsUI::valueRow("Decoded Size", "%u KB",
+                                 static_cast<uint32>(clip->getSamples().size_bytes() / 1024));
   }
 
   AudioManager* audio = AudioManager::isStarted() ? &AudioManager::instance() : nullptr;
   const bool bPlaying = audio && audio->isPlaying(state.preview);
+  InspectorWidgetsUI::label("Preview");
   if (bPlaying) {
     if (ImGui::Button(ICON_FA_STOP "  Stop")) {
       stopAudioPreview();
@@ -821,35 +874,34 @@ renderAudioClip(const SPtr<AudioClipAsset>& asset)
   static constexpr const ANSICHAR* kModes[] = {"Decompress (decoded when it loads)",
                                                "Stream (decoded while it plays)"};
   int32 mode = static_cast<int32>(state.settings.loadMode);
-  if (ImGui::Combo("Load Mode", &mode, kModes, 2)) {
+  InspectorWidgetsUI::label("Load Mode",
+                            "Decompress for short sounds played often (no decoding while they "
+                            "play); Stream for music and long sounds (little memory)");
+  if (ImGui::Combo("##LoadMode", &mode, kModes, 2)) {
     state.settings.loadMode = static_cast<AudioClipLoadMode>(mode);
   }
-  ImGui::SetItemTooltip("Decompress for short sounds played often (no decoding while they "
-                        "play); Stream for music and long sounds (little memory)");
   static constexpr const ANSICHAR* kBuses[] = {"Sound Effects", "Music"};
   int32 bus = static_cast<int32>(state.settings.bus);
-  if (ImGui::Combo("Bus", &bus, kBuses, 2)) {
+  InspectorWidgetsUI::label("Bus",
+                            "Whose volume (Audio.SfxVolume or Audio.MusicVolume) it follows");
+  if (ImGui::Combo("##Bus", &bus, kBuses, 2)) {
     state.settings.bus = static_cast<AudioBus>(bus);
   }
-  ImGui::SetItemTooltip("Whose volume (Audio.SfxVolume or Audio.MusicVolume) it follows");
-  ImGui::SliderFloat("Volume", &state.settings.volume, 0.0f, 2.0f, "%.2f");
-  ImGui::SetItemTooltip("Multiplies the volume every voice of the clip plays with");
+  InspectorWidgetsUI::label("Volume",
+                            "Multiplies the volume every voice of the clip plays with");
+  ImGui::SliderFloat("##Volume", &state.settings.volume, 0.0f, 2.0f, "%.2f");
   int32 maxVoices = static_cast<int32>(state.settings.maxVoices);
-  if (ImGui::SliderInt("Max Voices", &maxVoices, 0, 32, maxVoices == 0 ? "No limit" : "%d")) {
+  InspectorWidgetsUI::label("Max Voices",
+                            "Voices of this clip at once; a new one stops the oldest. Keeps a "
+                            "sound played by every bullet from taking every voice.");
+  if (ImGui::SliderInt("##MaxVoices", &maxVoices, 0, 32, maxVoices == 0 ? "No limit" : "%d")) {
     state.settings.maxVoices = static_cast<uint32>(Math::max(maxVoices, 0));
   }
-  ImGui::SetItemTooltip("Voices of this clip at once; a new one stops the oldest. Keeps a "
-                        "sound played by every bullet from taking every voice.");
 
   const bool bChanged = !sameSettings(state.settings, clip->getSettings());
   ImGui::BeginDisabled(!bChanged);
   if (ImGui::Button(ICON_FA_CHECK "  Apply")) {
-    stopAudioPreview();
-    asset->setSettings(state.settings);
-    if (!AssetManager::instance().saveAsset(asset)) {
-      CH_LOG_ERROR(AssetInspectorLog, "Could not save audio clip {0}.", asset->getName());
-    }
-    state.asset = UUID::null();
+    applyAudioClip(asset);
   }
   ImGui::SameLine();
   if (ImGui::Button("Revert")) {
@@ -857,27 +909,237 @@ renderAudioClip(const SPtr<AudioClipAsset>& asset)
   }
   ImGui::EndDisabled();
   if (bChanged) {
-    ImGui::TextDisabled("Sources and sounds already playing keep the old settings.");
+    renderUnappliedNote("Unapplied changes. Sources and sounds already playing keep the old "
+                        "settings after Apply.");
   }
+}
+
+/*
+ * Shows the asset and moves the history the way it was asked for.
+ */
+void
+showAsset(const SPtr<IAsset>& asset, Navigation navigation)
+{
+  InspectorState& state = getState();
+  if (state.asset && state.asset != asset) {
+    Vector<UUID>& history =
+        navigation == Navigation::Back ? state.forwardHistory : state.backHistory;
+    history.push_back(state.asset->getUUID());
+    if (history.size() > kMaxHistory) {
+      history.erase(history.begin());
+    }
+    if (navigation == Navigation::Open) {
+      state.forwardHistory.clear();
+    }
+  }
+  if (state.asset != asset) {
+    stopAudioPreview();
+  }
+  if (!asset->isLoaded() && !AssetManager::instance().syncLoadAsset(asset)) {
+    CH_LOG_ERROR(AssetInspectorLog, "Failed to load asset: {0}", asset->getName());
+  }
+  state.asset = asset;
+  if (asset->isLoaded()) {
+    prepare(state);
+  }
+}
+
+/*
+ * Shows the asset, or first asks what to do with settings the shown one did not apply.
+ */
+void
+navigate(const SPtr<IAsset>& asset, Navigation navigation)
+{
+  InspectorState& state = getState();
+  if (!asset || asset == state.asset) {
+    return;
+  }
+  if (hasUnappliedChanges(state.asset)) {
+    state.pendingAsset = asset;
+    state.pendingNavigation = navigation;
+    state.bAskUnapplied = true;
+    return;
+  }
+  showAsset(asset, navigation);
+}
+
+/*
+ * The newest asset of the history that still exists, taken out of it.
+ */
+SPtr<IAsset>
+takeFromHistory(Vector<UUID>& history)
+{
+  while (!history.empty()) {
+    const UUID id = history.back();
+    history.pop_back();
+    if (SPtr<IAsset> asset = AssetManager::instance().getAsset(id)) {
+      return asset;
+    }
+  }
+  return nullptr;
+}
+
+void
+goBack()
+{
+  InspectorState& state = getState();
+  if (state.bLocked || state.backHistory.empty()) {
+    return;
+  }
+  const SPtr<IAsset> asset = takeFromHistory(state.backHistory);
+  navigate(asset, Navigation::Back);
+}
+
+void
+goForward()
+{
+  InspectorState& state = getState();
+  if (state.bLocked || state.forwardHistory.empty()) {
+    return;
+  }
+  const SPtr<IAsset> asset = takeFromHistory(state.forwardHistory);
+  navigate(asset, Navigation::Forward);
+}
+
+/*
+ * The mouse side buttons over the window, and Alt with the arrows while it has the focus,
+ * like the Content Browser.
+ */
+void
+handleNavigationShortcuts()
+{
+  // ImGui numbers the mouse side buttons 3 (back) and 4 (forward).
+  constexpr ImGuiMouseButton kMouseBack = 3;
+  constexpr ImGuiMouseButton kMouseForward = 4;
+  if (ImGui::IsWindowHovered(ImGuiHoveredFlags_RootAndChildWindows)) {
+    if (ImGui::IsMouseClicked(kMouseBack)) {
+      goBack();
+    }
+    else if (ImGui::IsMouseClicked(kMouseForward)) {
+      goForward();
+    }
+  }
+  const ImGuiIO& io = ImGui::GetIO();
+  if (!io.KeyAlt || io.WantTextInput
+      || !ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) {
+    return;
+  }
+  if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow, false)) {
+    goBack();
+  }
+  else if (ImGui::IsKeyPressed(ImGuiKey_RightArrow, false)) {
+    goForward();
+  }
+}
+
+/*
+ * Thumbnail, name, type and folder, then the buttons that act on the asset itself.
+ */
+void
+renderHeader(InspectorState& state)
+{
+  const SPtr<IAsset>& asset = state.asset;
+  const float thumbnailSize = ImGui::GetFrameHeight() * 2.0f + ImGui::GetStyle().ItemSpacing.y;
+  const uint64 thumbnail = AssetThumbnails::get(asset);
+  if (thumbnail != 0) {
+    ImGui::Image(static_cast<ImTextureID>(thumbnail), ImVec2(thumbnailSize, thumbnailSize));
+  }
+  else {
+    ImGui::Button(chUIHelpers::UIHelpers::getIconFromAssetType(asset).icon,
+                  ImVec2(thumbnailSize, thumbnailSize));
+  }
+  AssetDragDrop::source(*asset);
+  ImGui::SameLine();
+  ImGui::BeginGroup();
+  ImGui::AlignTextToFramePadding();
+  ImGui::TextUnformatted(asset->getName());
+  ImGui::TextDisabled("%s  %s", asset->getTypeName(), asset->getAssetPath());
+  ImGui::EndGroup();
+
+  ImGui::BeginDisabled(state.bLocked || state.backHistory.empty());
+  if (InspectorWidgetsUI::iconButton(ICON_FA_ARROW_LEFT,
+                                     "Back (Alt+Left, mouse back button)")) {
+    goBack();
+  }
+  ImGui::EndDisabled();
+  ImGui::SameLine();
+  ImGui::BeginDisabled(state.bLocked || state.forwardHistory.empty());
+  if (InspectorWidgetsUI::iconButton(ICON_FA_ARROW_RIGHT,
+                                     "Forward (Alt+Right, mouse forward button)")) {
+    goForward();
+  }
+  ImGui::EndDisabled();
+  ImGui::SameLine();
+  if (state.bLocked) {
+    ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+  }
+  if (InspectorWidgetsUI::iconButton(state.bLocked ? ICON_FA_LOCK : ICON_FA_LOCK_OPEN,
+                                     state.bLocked
+                                         ? "Locked: stays on this asset. Click to unlock."
+                                         : "Lock: keep showing this asset when others open")) {
+    state.bLocked = !state.bLocked;
+  }
+  if (state.bLocked) {
+    ImGui::PopStyleColor();
+  }
+  ImGui::SameLine();
+  if (InspectorWidgetsUI::iconButton(ICON_FA_SEARCH_LOCATION, "Show in Content Browser")) {
+    ContentAssetUI::revealAsset(asset);
+  }
+  ImGui::SameLine();
+  if (InspectorWidgetsUI::iconButton(ICON_FA_COPY, "Copy the asset's path")) {
+    String path(asset->getAssetPath());
+    path += '/';
+    path += asset->getName();
+    ImGui::SetClipboardText(path.c_str());
+    EditorNotifications::notifyBrief(NotificationLevel::Info, "Path copied", path);
+  }
+
+  const Path& sourceFile = asset->getEditorData().sourceFile;
+  if (!sourceFile.empty()) {
+    ImGui::SameLine();
+    if (InspectorWidgetsUI::iconButton(ICON_FA_FILE_IMPORT, "Open the file it was imported "
+                                                            "from")) {
+      if (asset->isTypeOf<ShaderAsset>()) {
+        chUIHelpers::UIHelpers::openScript(sourceFile);
+      }
+      else {
+        chUIHelpers::UIHelpers::openFileInSystem(sourceFile);
+      }
+    }
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("Open the file it was imported from:\n%s",
+                        sourceFile.toString().c_str());
+    }
+  }
+  if (const SPtr<ShaderAsset> shader = asset->as<ShaderAsset>();
+      shader && !sourceFile.empty()) {
+    ImGui::SameLine();
+    if (InspectorWidgetsUI::iconButton(ICON_FA_SYNC,
+                                       "Compile the source again now; it also compiles by "
+                                       "itself when the file or one it includes is saved")) {
+      static_cast<void>(ShaderHotReload::compileAgain(shader));
+    }
+  }
+  if (asset->isLoaded() && AnimationPreviewUI::canOpen(*asset)) {
+    ImGui::SameLine();
+    if (InspectorWidgetsUI::iconButton(ICON_FA_RUNNING, "Open in Animation Preview")) {
+      AnimationPreviewUI::open(asset);
+    }
+  }
+  ImGui::Separator();
 }
 
 /*
  */
 void
-renderAsset(const SPtr<IAsset>& asset)
+renderAsset(InspectorState& state)
 {
-  const chUIHelpers::AssetIcon icon = chUIHelpers::UIHelpers::getIconFromAssetType(asset);
-  ImGui::Text("%s  %s", icon.icon, asset->getName());
-  ImGui::TextDisabled("%s - %s", asset->getTypeName(), asset->getAssetPath());
-  ImGui::Separator();
-
+  renderHeader(state);
+  const SPtr<IAsset> asset = state.asset;
   if (!asset->isLoaded()) {
     ImGui::TextDisabled("The asset could not be loaded.");
     return;
-  }
-  if (AnimationPreviewUI::canOpen(*asset) &&
-      ImGui::Button(ICON_FA_RUNNING "  Open in Animation Preview")) {
-    AnimationPreviewUI::open(asset);
   }
   if (const SPtr<ModelAsset> model = asset->as<ModelAsset>()) {
     if (model->getModel()) {
@@ -885,9 +1147,12 @@ renderAsset(const SPtr<IAsset>& asset)
     }
   }
   else if (const SPtr<TextureAsset> texture = asset->as<TextureAsset>()) {
-    renderTextureCompression(getState(), texture);
     if (texture->getTexture()) {
-      renderTexture(*texture->getTexture());
+      renderTextureInfo(*texture->getTexture());
+    }
+    renderTextureCompression(state, texture);
+    if (texture->getTexture()) {
+      renderTextureImage(*texture->getTexture());
     }
   }
   else if (const SPtr<MaterialInterfaceAsset> material =
@@ -923,6 +1188,48 @@ renderAsset(const SPtr<IAsset>& asset)
     ImGui::TextDisabled("Nothing to show for this type.");
   }
 }
+
+/*
+ * Asked when another asset would show while the one shown has settings not applied.
+ */
+void
+renderUnappliedPopup(InspectorState& state)
+{
+  if (state.bAskUnapplied) {
+    ImGui::OpenPopup(kUnappliedPopup);
+    state.bAskUnapplied = false;
+  }
+  if (!ImGui::BeginPopupModal(kUnappliedPopup, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+    return;
+  }
+  ImGui::Text("%s has settings that were not applied.",
+              state.asset ? state.asset->getName() : "The asset");
+  bool bClose = false;
+  if (ImGui::Button(ICON_FA_CHECK "  Apply")) {
+    if (state.asset) {
+      applyUnappliedChanges(state.asset);
+    }
+    bClose = true;
+  }
+  ImGui::SameLine();
+  if (ImGui::Button("Discard")) {
+    discardUnappliedChanges();
+    bClose = true;
+  }
+  ImGui::SameLine();
+  if (ImGui::Button("Cancel")) {
+    state.pendingAsset.reset();
+    ImGui::CloseCurrentPopup();
+  }
+  if (bClose) {
+    if (state.pendingAsset) {
+      showAsset(state.pendingAsset, state.pendingNavigation);
+    }
+    state.pendingAsset.reset();
+    ImGui::CloseCurrentPopup();
+  }
+  ImGui::EndPopup();
+}
 } // namespace
 
 /*
@@ -942,12 +1249,14 @@ AssetInspectorUI::render()
   }
   bool bVisible = true;
   if (ImGui::Begin(ICON_FA_FILE_ALT "  Asset Inspector###AssetInspector", &bVisible)) {
+    handleNavigationShortcuts();
     if (state.asset) {
-      renderAsset(state.asset);
+      renderAsset(state);
     }
     else {
       ImGui::TextDisabled("Double click an asset in the Content Browser to inspect it.");
     }
+    renderUnappliedPopup(state);
   }
   ImGui::End();
 
@@ -964,19 +1273,27 @@ AssetInspectorUI::open(const SPtr<IAsset>& asset)
   if (!asset) {
     return;
   }
-  if (!asset->isLoaded() && !AssetManager::instance().syncLoadAsset(asset)) {
-    CH_LOG_ERROR(AssetInspectorLog, "Failed to load asset: {0}", asset->getName());
-  }
-
   InspectorState& state = getState();
-  state.asset = asset;
-  state.bFocus = true;
-  if (asset->isLoaded()) {
-    prepare(state);
-  }
   if (!isWindowVisible()) {
     setWindowVisible(true);
   }
+  state.bFocus = true;
+  if (state.bLocked && state.asset && state.asset != asset) {
+    const WeakPtr<IAsset> weakAsset = asset;
+    EditorNotifications::notify({.level = NotificationLevel::Info,
+                                 .title = "Asset Inspector is locked",
+                                 .text = String("It stays on ") + state.asset->getName() + "; "
+                                         + asset->getName() + " was not shown.",
+                                 .actionLabel = "Unlock and Show",
+                                 .action = [weakAsset]() {
+                                   if (const SPtr<IAsset> shown = weakAsset.lock()) {
+                                     getState().bLocked = false;
+                                     AssetInspectorUI::open(shown);
+                                   }
+                                 }});
+    return;
+  }
+  navigate(asset, Navigation::Open);
 }
 
 /*
@@ -987,7 +1304,11 @@ AssetInspectorUI::close(const IAsset& asset)
   InspectorState& state = getState();
   if (state.asset.get() == &asset) {
     state.asset.reset();
+    state.bLocked = false;
     stopAudioPreview();
+  }
+  if (state.pendingAsset.get() == &asset) {
+    state.pendingAsset.reset();
   }
   // Rows of the shown model may point at it too.
   Algorithm::removeAllIf(state.modelClips,
@@ -1019,9 +1340,12 @@ AssetInspectorUI::shutDown()
 {
   InspectorState& state = getState();
   state.asset.reset();
+  state.pendingAsset.reset();
   stopAudioPreview();
   state.modelClips.clear();
   state.boneChildren.clear();
+  state.backHistory.clear();
+  state.forwardHistory.clear();
 }
 
 } // namespace chEngineSDK

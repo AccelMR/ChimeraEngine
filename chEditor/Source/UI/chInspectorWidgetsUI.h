@@ -12,6 +12,8 @@
 
 #include "chUUID.h"
 
+#include "imgui.h"
+
 namespace chEngineSDK {
 
 /**
@@ -26,6 +28,9 @@ struct AssetSlotDesc
   const ANSICHAR* missingText = "Missing asset";
   const ANSICHAR* tooltip = nullptr;
   bool bCanClear = true;
+  // Shows the asset without letting it change: no picker, clear or drops. A click opens it
+  // and it still drags like the asset in the Content Browser.
+  bool bReadOnly = false;
   // Room left at the right end of the row for buttons the caller draws after it.
   float trailingWidth = 0.0f;
 };
@@ -48,6 +53,18 @@ class InspectorWidgetsUI
 
   NODISCARD static float
   getLabelWidth();
+
+  /**
+   * A row that only shows a value: the label in its column and the text after it.
+   */
+  static void
+  valueRow(const ANSICHAR* text, const ANSICHAR* format, ...) IM_FMTARGS(2);
+
+  /**
+   * valueRow for text that is not a format, such as names from files.
+   */
+  static void
+  valueRowText(const ANSICHAR* text, StringView value, const ANSICHAR* tooltip = nullptr);
 
   /**
    * Screen x where rows start, and the width rows have from there, whatever the indent.

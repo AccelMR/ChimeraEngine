@@ -154,6 +154,18 @@ IConsoleVariable::setFromString(StringView text, ConsoleVariableSource source)
 
 /*
  */
+bool
+IConsoleVariable::replaceFromString(StringView text, ConsoleVariableSource source)
+{
+  if (!parse(StringUtils::trimView(text))) {
+    return false;
+  }
+  m_source = source;
+  return true;
+}
+
+/*
+ */
 void
 IConsoleVariable::registerVariable()
 {

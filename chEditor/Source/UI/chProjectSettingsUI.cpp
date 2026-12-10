@@ -14,11 +14,15 @@
 #include "chConfigFile.h"
 #include "chConsoleVariable.h"
 #include "chEngineConfig.h"
+#include "chEditorNotifications.h"
 #include "chEnginePaths.h"
+#include "chFileSystem.h"
 #include "chInputManager.h"
+#include "chInspectorWidgetsUI.h"
 #include "chLogger.h"
 #include "chMath.h"
 #include "chPackageRules.h"
+#include "chProjectDescriptor.h"
 #include "chSceneAsset.h"
 #include "chStringUtils.h"
 
@@ -39,7 +43,6 @@ ConsoleVariable<bool> g_cvarShowProjectSettings("Editor.ShowProjectSettings",
 constexpr float kWindowWidth = 760.0f;
 constexpr float kWindowHeight = 560.0f;
 constexpr float kSectionListWidth = 150.0f;
-constexpr float kFieldLabelWidth = 90.0f;
 constexpr float kTargetColumnWidth = 70.0f;
 constexpr float kScaleColumnWidth = 70.0f;
 
@@ -49,10 +52,28 @@ constexpr ImVec4 kErrorColor(1.0f, 0.4f, 0.4f, 1.0f);
 constexpr uint32 kNone = ~0u;
 constexpr StringView kNewActionName = "NewAction";
 
-const ANSICHAR* const kSectionNames[] = {ICON_FA_GAMEPAD "  Input",
-                                         ICON_FA_BOX_OPEN "  Packaging"};
+const ANSICHAR* const kSectionNames[] = {ICON_FA_INFO_CIRCLE "  General", ICON_FA_GAMEPAD "  Input",
+                                         ICON_FA_BOX_OPEN "  Packaging",
+                                         ICON_FA_SLIDERS_H "  Settings"};
 static_assert(sizeof(kSectionNames) / sizeof(kSectionNames[0])
               == static_cast<SIZE_T>(ProjectSettingsSection::COUNT));
+
+// The config files a project has, in the order the Settings section looks for a key in them.
+constexpr const ANSICHAR* kConfigFiles[] = {"Engine", "Game", "Editor"};
+constexpr uint32 kConfigFileCount = 3;
+constexpr uint32 kEngineFile = 0;
+constexpr uint32 kGameFile = 1;
+constexpr uint32 kEditorFile = 2;
+static_assert(sizeof(kConfigFiles) / sizeof(kConfigFiles[0]) == kConfigFileCount);
+
+struct VariableEntry
+{
+  IConsoleVariable* variable = nullptr;
+  // The part of the name before the dot, which is also its .ini section.
+  String section;
+  // Index into kConfigFiles of the file a change goes into.
+  uint32 file = 0;
+};
 
 struct BindingEntry
 {
@@ -73,9 +94,27 @@ struct ActionEntry
 
 struct SettingsState
 {
-  ProjectSettingsSection section = ProjectSettingsSection::Input;
+  ProjectSettingsSection section = ProjectSettingsSection::General;
   bool bFocus = false;
   bool bLoaded = false;
+  // Filters the section list and the rows of every section.
+  ANSICHAR search[64] = "";
+
+  // General: a copy of the project file, written when a field is left.
+  ProjectDescriptor descriptor;
+  ANSICHAR projectName[128] = "";
+  ANSICHAR projectDescription[1024] = "";
+  UUID startupScene = UUID::null();
+  UUID loadingSceneId = UUID::null();
+
+  // Settings: every console variable sorted by name, and what the project and the engine
+  // files hold, read when the window is shown.
+  Vector<VariableEntry> variables;
+  ConfigFile projectFiles[kConfigFileCount];
+  ConfigFile engineFiles[kConfigFileCount];
+  // Rows the General section shows, as indices into variables.
+  uint32 windowTitle = ~0u;
+  uint32 loadingScene = ~0u;
 
   // What <Project>/Config/Input.ini holds, in its order; written whole after every change.
   Vector<ActionEntry> actions;
@@ -119,6 +158,16 @@ getState()
 {
   static SettingsState state;
   return state;
+}
+
+/*
+ * True when the search is empty or the text holds it.
+ */
+NODISCARD bool
+matchesSearch(const SettingsState& state, StringView text)
+{
+  return state.search[0] == '\0' ||
+         StringUtils::containsIgnoreCase(text, StringView(state.search));
 }
 
 NODISCARD Path
@@ -713,47 +762,27 @@ renderAction(SettingsState& state, const InputManager& input, uint32 actionIndex
     return;
   }
 
-  if (ImGui::BeginTable("##fields", 2)) {
-    ImGui::TableSetupColumn("##label", ImGuiTableColumnFlags_WidthFixed, kFieldLabelWidth);
-    ImGui::TableSetupColumn("##value", ImGuiTableColumnFlags_WidthStretch);
+  InspectorWidgetsUI::label("Name");
+  renderNameField(state, actionIndex);
 
-    ImGui::TableNextRow();
-    ImGui::TableNextColumn();
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted("Name");
-    ImGui::TableNextColumn();
-    renderNameField(state, actionIndex);
-
-    ImGui::TableNextRow();
-    ImGui::TableNextColumn();
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted("Type");
-    ImGui::TableNextColumn();
-    ImGui::SetNextItemWidth(-FLT_MIN);
-    if (ImGui::BeginCombo("##type", InputManager::getActionTypeName(action.type).data())) {
-      constexpr InputActionType kTypes[] = {InputActionType::Button, InputActionType::Axis1D,
-                                            InputActionType::Axis2D};
-      for (const InputActionType type : kTypes) {
-        if (ImGui::Selectable(InputManager::getActionTypeName(type).data(),
-                              type == action.type)) {
-          action.type = type;
-          for (BindingEntry& entry : action.bindings) {
-            fixTarget(entry.binding, type);
-          }
-          saveActions(state);
+  InspectorWidgetsUI::label("Type");
+  if (ImGui::BeginCombo("##type", InputManager::getActionTypeName(action.type).data())) {
+    constexpr InputActionType kTypes[] = {InputActionType::Button, InputActionType::Axis1D,
+                                          InputActionType::Axis2D};
+    for (const InputActionType type : kTypes) {
+      if (ImGui::Selectable(InputManager::getActionTypeName(type).data(), type == action.type)) {
+        action.type = type;
+        for (BindingEntry& entry : action.bindings) {
+          fixTarget(entry.binding, type);
         }
+        saveActions(state);
       }
-      ImGui::EndCombo();
     }
-
-    ImGui::TableNextRow();
-    ImGui::TableNextColumn();
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted("Context");
-    ImGui::TableNextColumn();
-    renderContextCombo(state, action);
-    ImGui::EndTable();
+    ImGui::EndCombo();
   }
+
+  InspectorWidgetsUI::label("Context");
+  renderContextCombo(state, action);
 
   if (hasPlayerBindings(input, action.id)) {
     state.playerKeys.clear();
@@ -881,7 +910,9 @@ renderInputSection(SettingsState& state)
     ImGui::TextDisabled("No input actions yet.");
   }
   for (uint32 i = 0; i < state.actions.size(); ++i) {
-    renderAction(state, input, i);
+    if (matchesSearch(state, state.actions[i].name)) {
+      renderAction(state, input, i);
+    }
   }
 
   applyPendingChanges(state);
@@ -965,6 +996,9 @@ renderPackagedScenes(SettingsState& state)
   }
   Vector<String>& scenes = state.packageRules.scenes;
   for (const String& path : state.scenePaths) {
+    if (!matchesSearch(state, path)) {
+      continue;
+    }
     const bool bStartup = startup && *startup == path;
     bool bChecked = bStartup || Algorithm::contains(scenes, path);
     ImGui::BeginDisabled(bStartup);
@@ -1069,6 +1103,654 @@ renderPackagingSection(SettingsState& state)
   renderPackagedScenes(state);
   renderAlwaysIncluded(state);
 }
+
+NODISCARD Path
+getProjectConfigPath(uint32 file)
+{
+  return EnginePaths::getProjectConfigDirectory().join(Path(String(kConfigFiles[file]) + ".ini"));
+}
+
+/*
+ * Sets (or with a null value removes) one key of an .ini file and keeps everything else as it
+ * was: comments, order and line endings. ConfigFile::save would drop the comments the
+ * shipped files explain every setting with.
+ */
+bool
+writeIniValue(const Path& path, StringView section, StringView key, const String* value)
+{
+  String text;
+  if (FileSystem::isFile(path)) {
+    const Vector<uint8> bytes = FileSystem::fastRead(path);
+    text.assign(bytes.begin(), bytes.end());
+  }
+  const bool bCrlf = text.find("\r\n") != String::npos;
+  Vector<String> lines;
+  SIZE_T start = 0;
+  while (start < text.size()) {
+    SIZE_T end = text.find('\n', start);
+    if (end == String::npos) {
+      end = text.size();
+    }
+    String line = text.substr(start, end - start);
+    if (!line.empty() && line.back() == '\r') {
+      line.pop_back();
+    }
+    lines.push_back(std::move(line));
+    start = end + 1;
+  }
+
+  String newLine;
+  if (value) {
+    newLine = String(key) + "=";
+    const bool bQuote = !value->empty() && (value->front() == ' ' || value->back() == ' ' ||
+                                            value->front() == '"');
+    newLine += bQuote ? "\"" + *value + "\"" : *value;
+  }
+
+  SIZE_T sectionLine = lines.size();
+  SIZE_T sectionEnd = lines.size();
+  SIZE_T keyLine = lines.size();
+  for (SIZE_T i = 0; i < lines.size(); ++i) {
+    const StringView trimmed = StringUtils::trimView(lines[i]);
+    if (trimmed.size() >= 2 && trimmed.front() == '[' && trimmed.back() == ']') {
+      if (sectionLine != lines.size()) {
+        sectionEnd = i;
+        break;
+      }
+      if (StringUtils::equalsIgnoreCase(trimmed.substr(1, trimmed.size() - 2), section)) {
+        sectionLine = i;
+      }
+      continue;
+    }
+    if (sectionLine == lines.size() || trimmed.empty() || trimmed.front() == ';' ||
+        trimmed.front() == '#') {
+      continue;
+    }
+    const SIZE_T equals = trimmed.find('=');
+    if (equals != StringView::npos &&
+        StringUtils::equalsIgnoreCase(StringUtils::trimView(trimmed.substr(0, equals)), key)) {
+      keyLine = i;
+    }
+  }
+
+  if (keyLine != lines.size()) {
+    if (value) {
+      lines[keyLine] = newLine;
+    }
+    else {
+      lines.erase(lines.begin() + static_cast<std::ptrdiff_t>(keyLine));
+    }
+  }
+  else if (value) {
+    if (sectionLine == lines.size()) {
+      if (!lines.empty() && !lines.back().empty()) {
+        lines.emplace_back();
+      }
+      lines.push_back("[" + String(section) + "]");
+      lines.push_back(newLine);
+    }
+    else {
+      // After the section's last line that is not blank, so the blank line before the next
+      // section stays.
+      SIZE_T insertAt = sectionEnd;
+      while (insertAt > sectionLine + 1 && StringUtils::trimView(lines[insertAt - 1]).empty()) {
+        --insertAt;
+      }
+      lines.insert(lines.begin() + static_cast<std::ptrdiff_t>(insertAt), newLine);
+    }
+  }
+  else {
+    return true;
+  }
+
+  const ANSICHAR* lineEnd = bCrlf ? "\r\n" : "\n";
+  String output;
+  for (SIZE_T i = 0; i < lines.size(); ++i) {
+    if (i + 1 == lines.size() && lines[i].empty()) {
+      break;
+    }
+    output += lines[i];
+    output += lineEnd;
+  }
+  CH_PARAMETER_UNUSED(FileSystem::createDirectories(path.getDirectory()));
+  SPtr<DataStream> stream = FileSystem::createAndOpenFile(path);
+  if (!stream) {
+    CH_LOG_ERROR(ProjectSettingsLog, "Could not write {0}", path);
+    return false;
+  }
+  const SIZE_T written = stream->write(output.data(), output.size());
+  stream->close();
+  return written == output.size();
+}
+
+/*
+ * The section and key part of a setting name: "Renderer.SSAO" is [Renderer] SSAO.
+ */
+void
+splitVariableName(StringView name, StringView& outSection, StringView& outKey)
+{
+  const SIZE_T dot = name.find('.');
+  outSection = dot == StringView::npos ? StringView() : name.substr(0, dot);
+  outKey = dot == StringView::npos ? name : name.substr(dot + 1);
+}
+
+/*
+ * The "Section.Key" names a shipped file lists, set or commented out, so a setting goes into
+ * the file the engine documents it in.
+ */
+void
+collectListedKeys(const Path& path, UnorderedSet<String>& outKeys)
+{
+  if (!FileSystem::isFile(path)) {
+    return;
+  }
+  const Vector<uint8> bytes = FileSystem::fastRead(path);
+  const StringView text(reinterpret_cast<const ANSICHAR*>(bytes.data()), bytes.size());
+  String section;
+  SIZE_T start = 0;
+  while (start < text.size()) {
+    SIZE_T end = text.find('\n', start);
+    if (end == StringView::npos) {
+      end = text.size();
+    }
+    StringView line = StringUtils::trimView(text.substr(start, end - start));
+    start = end + 1;
+    if (line.size() >= 2 && line.front() == '[' && line.back() == ']') {
+      section = String(line.substr(1, line.size() - 2));
+      continue;
+    }
+    while (!line.empty() && (line.front() == ';' || line.front() == '#')) {
+      line = StringUtils::trimView(line.substr(1));
+    }
+    const SIZE_T equals = line.find('=');
+    if (equals == StringView::npos || section.empty()) {
+      continue;
+    }
+    outKeys.insert(StringUtils::toLower(section + "." +
+                                        String(StringUtils::trimView(line.substr(0, equals)))));
+  }
+}
+
+/*
+ * Reads the project's files and lists every console variable with the file it goes into:
+ * the one the project already sets it in, else the one the shipped defaults list it in,
+ * else Editor.ini for Editor.*, Game.ini for Game.*, Engine.ini for the rest.
+ */
+void
+loadSettings(SettingsState& state)
+{
+  const Path engineFiles[kConfigFileCount] = {Path("/Engine/Config/Engine.ini"),
+                                              Path("/Engine/Config/Game.ini"),
+                                              Path("/Editor/Config/Editor.ini")};
+  UnorderedSet<String> listedKeys[kConfigFileCount];
+  for (uint32 file = 0; file < kConfigFileCount; ++file) {
+    state.projectFiles[file].clear();
+    state.engineFiles[file].clear();
+    const Path projectPath = getProjectConfigPath(file);
+    if (FileSystem::isFile(projectPath)) {
+      CH_PARAMETER_UNUSED(state.projectFiles[file].load(projectPath));
+    }
+    if (FileSystem::isFile(engineFiles[file])) {
+      CH_PARAMETER_UNUSED(state.engineFiles[file].load(engineFiles[file]));
+    }
+    collectListedKeys(engineFiles[file], listedKeys[file]);
+  }
+
+  state.variables.clear();
+  for (IConsoleVariable* variable : ConsoleVariables::getAll()) {
+    VariableEntry entry;
+    entry.variable = variable;
+    StringView section;
+    StringView key;
+    splitVariableName(variable->getName(), section, key);
+    entry.section = section;
+    const String lowerName = StringUtils::toLower(variable->getName());
+    entry.file = kConfigFileCount;
+    for (uint32 file = 0; file < kConfigFileCount && entry.file == kConfigFileCount; ++file) {
+      if (state.projectFiles[file].getValue(section, key)) {
+        entry.file = file;
+      }
+    }
+    for (uint32 file = 0; file < kConfigFileCount && entry.file == kConfigFileCount; ++file) {
+      if (listedKeys[file].contains(lowerName)) {
+        entry.file = file;
+      }
+    }
+    if (entry.file == kConfigFileCount) {
+      entry.file = section == "Editor" ? kEditorFile
+                   : section == "Game" ? kGameFile
+                                       : kEngineFile;
+    }
+    state.variables.push_back(std::move(entry));
+  }
+  Algorithm::sort(state.variables, [](const VariableEntry& a, const VariableEntry& b) {
+    return StringUtils::compareIgnoreCase(a.variable->getName(), b.variable->getName()) < 0;
+  });
+
+  // Rows of the General section, found once instead of by name every frame.
+  state.windowTitle = kNone;
+  state.loadingScene = kNone;
+  for (uint32 i = 0; i < state.variables.size(); ++i) {
+    const String& name = state.variables[i].variable->getName();
+    if (name == "Window.Title") {
+      state.windowTitle = i;
+    }
+    else if (name == "Game.LoadingScene") {
+      state.loadingScene = i;
+    }
+  }
+}
+
+NODISCARD bool
+isSetByProject(const SettingsState& state, const VariableEntry& entry)
+{
+  StringView section;
+  StringView key;
+  splitVariableName(entry.variable->getName(), section, key);
+  return state.projectFiles[entry.file].getValue(section, key) != nullptr;
+}
+
+const ANSICHAR*
+getSourceName(ConsoleVariableSource source)
+{
+  switch (source) {
+    case ConsoleVariableSource::Default:
+      return "the engine's default";
+    case ConsoleVariableSource::EngineConfig:
+      return "the engine's config files";
+    case ConsoleVariableSource::ProjectConfig:
+      return "the project";
+    case ConsoleVariableSource::UserConfig:
+      return "your Saved/Config files";
+    case ConsoleVariableSource::CommandLine:
+      return "the command line";
+    case ConsoleVariableSource::Code:
+      return "code";
+    case ConsoleVariableSource::Console:
+      return "the editor or the console";
+  }
+  return "";
+}
+
+/*
+ * Writes the value into the project's file and gives it to the setting, which keeps it only
+ * when nothing above the project set it.
+ */
+void
+applyVariableText(SettingsState& state, VariableEntry& entry, const String& text)
+{
+  IConsoleVariable& variable = *entry.variable;
+  StringView section;
+  StringView key;
+  splitVariableName(variable.getName(), section, key);
+  if (!writeIniValue(getProjectConfigPath(entry.file), section, key, &text)) {
+    return;
+  }
+  state.projectFiles[entry.file].setValue(section, key, text);
+  CH_PARAMETER_UNUSED(variable.setFromString(text, ConsoleVariableSource::ProjectConfig));
+  if (variable.requiresRestart()) {
+    EditorNotifications::notifyBrief(NotificationLevel::Info, variable.getName(),
+                                     "Applies at the next start.");
+  }
+}
+
+/*
+ * Takes the key out of the project's file and gives the setting what the engine's file or
+ * the code holds, unless a source above the project set it.
+ */
+void
+resetVariable(SettingsState& state, VariableEntry& entry)
+{
+  IConsoleVariable& variable = *entry.variable;
+  StringView section;
+  StringView key;
+  splitVariableName(variable.getName(), section, key);
+  const Path path = getProjectConfigPath(entry.file);
+  if (!writeIniValue(path, section, key, nullptr)) {
+    return;
+  }
+  state.projectFiles[entry.file].clear();
+  if (FileSystem::isFile(path)) {
+    CH_PARAMETER_UNUSED(state.projectFiles[entry.file].load(path));
+  }
+  if (variable.getSource() > ConsoleVariableSource::ProjectConfig) {
+    return;
+  }
+  if (const String* engineValue = state.engineFiles[entry.file].getValue(section, key)) {
+    CH_PARAMETER_UNUSED(
+        variable.replaceFromString(*engineValue, ConsoleVariableSource::EngineConfig));
+  }
+  else {
+    CH_PARAMETER_UNUSED(
+        variable.replaceFromString(variable.defaultToString(), ConsoleVariableSource::Default));
+  }
+}
+
+/*
+ * One setting as a row: the key in the label column (colored when the project sets it), a
+ * widget for its type, and a reset button when the project sets it. A setting a source above
+ * the project holds is shown but not edited, since the project's value would not show.
+ */
+void
+renderVariableRow(SettingsState& state, VariableEntry& entry, const ANSICHAR* label)
+{
+  IConsoleVariable& variable = *entry.variable;
+  ImGui::PushID(&variable);
+  const bool bSetByProject = isSetByProject(state, entry);
+  const bool bOverridden = variable.getSource() > ConsoleVariableSource::ProjectConfig;
+  if (bSetByProject) {
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_CheckMark));
+  }
+  InspectorWidgetsUI::label(label, variable.getHelp().c_str());
+  if (bSetByProject) {
+    ImGui::PopStyleColor();
+  }
+  if (ImGui::BeginItemTooltip()) {
+    ImGui::Text("%s (%s)", variable.getName().c_str(), variable.getTypeName().data());
+    ImGui::TextUnformatted(variable.getHelp().c_str());
+    ImGui::TextDisabled("Goes into Config/%s.ini. Set by %s.", kConfigFiles[entry.file],
+                        getSourceName(variable.getSource()));
+    if (variable.requiresRestart()) {
+      ImGui::TextDisabled("Read only when the engine starts.");
+    }
+    ImGui::EndTooltip();
+  }
+
+  const float buttonWidth = ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.x;
+  ImGui::SetNextItemWidth(Math::max(ImGui::GetContentRegionAvail().x - buttonWidth, 1.0f));
+  ImGui::BeginDisabled(bOverridden);
+  const StringView type = variable.getTypeName();
+  if (type == "bool") {
+    auto& typed = static_cast<ConsoleVariable<bool>&>(variable);
+    bool bValue = typed.get();
+    if (ImGui::Checkbox("##value", &bValue)) {
+      applyVariableText(state, entry, bValue ? "true" : "false");
+    }
+  }
+  else if (type == "int") {
+    auto& typed = static_cast<ConsoleVariable<int32>&>(variable);
+    int32 value = typed.get();
+    if (ImGui::DragInt("##value", &value, 0.2f)) {
+      CH_PARAMETER_UNUSED(typed.set(value, ConsoleVariableSource::ProjectConfig));
+    }
+    if (ImGui::IsItemDeactivatedAfterEdit()) {
+      applyVariableText(state, entry, typed.toString());
+    }
+  }
+  else if (type == "float") {
+    auto& typed = static_cast<ConsoleVariable<float>&>(variable);
+    float value = typed.get();
+    if (ImGui::DragFloat("##value", &value, 0.01f, 0.0f, 0.0f, "%g")) {
+      CH_PARAMETER_UNUSED(typed.set(value, ConsoleVariableSource::ProjectConfig));
+    }
+    if (ImGui::IsItemDeactivatedAfterEdit()) {
+      applyVariableText(state, entry, typed.toString());
+    }
+  }
+  else {
+    auto& typed = static_cast<ConsoleVariable<String>&>(variable);
+    ANSICHAR buffer[256];
+    StringUtils::copyToBuffer(buffer, typed.get());
+    ImGui::InputText("##value", buffer, sizeof(buffer));
+    if (ImGui::IsItemDeactivatedAfterEdit()) {
+      applyVariableText(state, entry, String(buffer));
+    }
+  }
+  ImGui::EndDisabled();
+  if (bOverridden && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    ImGui::SetTooltip("Set by %s, which wins over the project; change it there.",
+                      getSourceName(variable.getSource()));
+  }
+
+  ImGui::SameLine();
+  if (bSetByProject) {
+    if (InspectorWidgetsUI::iconButton(ICON_FA_UNDO, "Take it out of the project's file")) {
+      resetVariable(state, entry);
+    }
+  }
+  else {
+    ImGui::Dummy(ImVec2(ImGui::GetFrameHeight(), ImGui::GetFrameHeight()));
+  }
+  ImGui::PopID();
+}
+
+/*
+ * Every console variable grouped by the part of its name before the dot.
+ */
+void
+renderSettingsSection(SettingsState& state)
+{
+  ImGui::TextWrapped("Every setting of the engine and the loaded plugins. A change goes into "
+                     "the project's Config folder; colored names are set there. Settings the "
+                     "command line or your Saved/Config files set win over the project and "
+                     "cannot be edited here.");
+  if (ImGui::SmallButton(ICON_FA_SYNC "  Reload")) {
+    loadSettings(state);
+  }
+  ImGui::SetItemTooltip("Reads the project's Config files again.");
+  ImGui::Separator();
+
+  const bool bSearching = state.search[0] != '\0';
+  SIZE_T shown = 0;
+  SIZE_T groupStart = 0;
+  while (groupStart < state.variables.size()) {
+    const String& section = state.variables[groupStart].section;
+    SIZE_T groupEnd = groupStart + 1;
+    while (groupEnd < state.variables.size() &&
+           StringUtils::equalsIgnoreCase(state.variables[groupEnd].section, section)) {
+      ++groupEnd;
+    }
+    SIZE_T matches = 0;
+    for (SIZE_T i = groupStart; i < groupEnd; ++i) {
+      const IConsoleVariable& variable = *state.variables[i].variable;
+      if (matchesSearch(state, variable.getName()) || matchesSearch(state, variable.getHelp())) {
+        ++matches;
+      }
+    }
+    if (matches > 0) {
+      shown += matches;
+      if (bSearching) {
+        ImGui::SetNextItemOpen(true);
+      }
+      const ANSICHAR* sectionName = section.empty() ? "Other" : section.c_str();
+      if (ImGui::CollapsingHeader(sectionName)) {
+        for (SIZE_T i = groupStart; i < groupEnd; ++i) {
+          VariableEntry& entry = state.variables[i];
+          const IConsoleVariable& variable = *entry.variable;
+          if (!matchesSearch(state, variable.getName()) &&
+              !matchesSearch(state, variable.getHelp())) {
+            continue;
+          }
+          StringView sectionPart;
+          StringView key;
+          splitVariableName(variable.getName(), sectionPart, key);
+          // The key part is a tail of the name, so its text ends with the name's '\0'.
+          renderVariableRow(state, entry, key.data());
+        }
+      }
+    }
+    groupStart = groupEnd;
+  }
+  if (shown == 0) {
+    ImGui::TextDisabled("No setting matches.");
+  }
+}
+
+/*
+ * The text a project file gives a key, or empty.
+ */
+NODISCARD StringView
+getProjectValue(const SettingsState& state, uint32 file, StringView section, StringView key)
+{
+  const String* value = state.projectFiles[file].getValue(section, key);
+  return value ? StringView(*value) : StringView();
+}
+
+/*
+ * The UUID of the scene a path names, looked up when the General section loads and after a
+ * change, since findScene walks every asset.
+ */
+NODISCARD UUID
+findSceneId(StringView path)
+{
+  if (path.empty() || !AssetManager::isStarted()) {
+    return UUID::null();
+  }
+  const SPtr<SceneAsset> scene = AssetManager::instance().findScene(path);
+  return scene ? scene->getUUID() : UUID::null();
+}
+
+void
+loadGeneral(SettingsState& state)
+{
+  state.descriptor = EnginePaths::getProjectDescriptor();
+  StringUtils::copyToBuffer(state.projectName, state.descriptor.name);
+  StringUtils::copyToBuffer(state.projectDescription, state.descriptor.description);
+  state.startupScene = findSceneId(getProjectValue(state, kGameFile, "Game", "StartupScene"));
+  state.loadingSceneId = state.loadingScene != kNone
+                             ? findSceneId(static_cast<const ConsoleVariable<String>*>(
+                                               state.variables[state.loadingScene].variable)
+                                               ->get())
+                             : UUID::null();
+}
+
+NODISCARD String
+getScenePath(const UUID& sceneId)
+{
+  const SPtr<IAsset> scene = sceneId.isNull() ? nullptr : AssetManager::instance().getAsset(sceneId);
+  return scene ? PackageRules::getAssetPath(*scene) : String();
+}
+
+void
+saveDescriptor(SettingsState& state)
+{
+  if (!state.descriptor.save(EnginePaths::getProjectFile())) {
+    CH_LOG_ERROR(ProjectSettingsLog, "Could not write {0}", EnginePaths::getProjectFile());
+  }
+}
+
+/*
+ * The project file and the scenes and title the game starts with.
+ */
+void
+renderGeneralSection(SettingsState& state)
+{
+  ImGui::SeparatorText("Project");
+  if (matchesSearch(state, "Name")) {
+    InspectorWidgetsUI::label("Name",
+                              "Shown in the project browser and given to packages by default. "
+                              "The .chproject file keeps its own name.");
+    ImGui::InputText("##ProjectName", state.projectName, sizeof(state.projectName));
+    if (ImGui::IsItemDeactivatedAfterEdit()) {
+      const StringView name = StringUtils::trimView(StringView(state.projectName));
+      if (ProjectDescriptor::isValidName(name)) {
+        state.descriptor.name = name;
+        saveDescriptor(state);
+      }
+      else {
+        EditorNotifications::notify(NotificationLevel::Warning, "Invalid project name",
+                                    "It cannot hold / \\ : * ? \" < > | or end with a dot "
+                                    "or a space.");
+        StringUtils::copyToBuffer(state.projectName, state.descriptor.name);
+      }
+    }
+  }
+  if (matchesSearch(state, "Description")) {
+    InspectorWidgetsUI::label("Description");
+    ImGui::InputTextMultiline("##ProjectDescription", state.projectDescription,
+                              sizeof(state.projectDescription),
+                              ImVec2(-FLT_MIN, ImGui::GetTextLineHeight() * 3.5f));
+    if (ImGui::IsItemDeactivatedAfterEdit()) {
+      state.descriptor.description = state.projectDescription;
+      saveDescriptor(state);
+    }
+  }
+  if (matchesSearch(state, "Engine Version")) {
+    InspectorWidgetsUI::valueRowText("Engine Version", state.descriptor.engineVersion,
+                                     "The engine that wrote the project file last.");
+  }
+
+  ImGui::SeparatorText("Game");
+  static const UUID kSceneTypes[] = {AssetTypeTraits<SceneAsset>::getTypeId()};
+  if (matchesSearch(state, "Startup Scene")) {
+    if (InspectorWidgetsUI::assetSlot({.label = "Startup Scene",
+                                       .typeIds = kSceneTypes,
+                                       .noneText = "None (/Game/Maps/Main)",
+                                       .missingText = "Missing scene",
+                                       .tooltip = "The map the game opens first (Game.ini "
+                                                  "[Game] StartupScene). The editor opens it "
+                                                  "too while you have not saved another."},
+                                      state.startupScene)) {
+      const String path = getScenePath(state.startupScene);
+      CH_PARAMETER_UNUSED(writeIniValue(getProjectConfigPath(kGameFile), "Game",
+                                        "StartupScene", path.empty() ? nullptr : &path));
+      state.projectFiles[kGameFile].clear();
+      CH_PARAMETER_UNUSED(state.projectFiles[kGameFile].load(getProjectConfigPath(kGameFile)));
+    }
+  }
+  if (state.loadingScene != kNone && matchesSearch(state, "Loading Scene")) {
+    VariableEntry& entry = state.variables[state.loadingScene];
+    if (InspectorWidgetsUI::assetSlot({.label = "Loading Scene",
+                                       .typeIds = kSceneTypes,
+                                       .noneText = "None (the old map stays until the new one "
+                                                   "is in)",
+                                       .missingText = "Missing scene",
+                                       .tooltip = entry.variable->getHelp().c_str()},
+                                      state.loadingSceneId)) {
+      if (state.loadingSceneId.isNull()) {
+        resetVariable(state, entry);
+      }
+      else {
+        applyVariableText(state, entry, getScenePath(state.loadingSceneId));
+      }
+    }
+  }
+  if (state.windowTitle != kNone && matchesSearch(state, "Window Title")) {
+    renderVariableRow(state, state.variables[state.windowTitle], "Window Title");
+  }
+}
+
+/*
+ * Whether a section shows anything for the search, so the list can hide the ones that do not.
+ */
+NODISCARD bool
+sectionHasMatches(const SettingsState& state, ProjectSettingsSection section)
+{
+  if (state.search[0] == '\0') {
+    return true;
+  }
+  switch (section) {
+    case ProjectSettingsSection::General:
+      for (const ANSICHAR* label : {"Name", "Description", "Engine Version", "Startup Scene",
+                                    "Loading Scene", "Window Title"}) {
+        if (matchesSearch(state, label)) {
+          return true;
+        }
+      }
+      return false;
+    case ProjectSettingsSection::Input:
+      return Algorithm::containsIf(state.actions, [&state](const ActionEntry& action) {
+        return matchesSearch(state, action.name);
+      });
+    case ProjectSettingsSection::Packaging:
+      return Algorithm::containsIf(state.scenePaths,
+                                   [&state](const String& path) {
+                                     return matchesSearch(state, path);
+                                   }) ||
+             Algorithm::containsIf(state.packageRules.alwaysInclude,
+                                   [&state](const String& entry) {
+                                     return matchesSearch(state, entry);
+                                   });
+    case ProjectSettingsSection::Settings:
+      return Algorithm::containsIf(state.variables, [&state](const VariableEntry& entry) {
+        return matchesSearch(state, entry.variable->getName()) ||
+               matchesSearch(state, entry.variable->getHelp());
+      });
+    case ProjectSettingsSection::COUNT:
+      break;
+  }
+  return false;
+}
 } // namespace
 
 /*
@@ -1083,6 +1765,8 @@ ProjectSettingsUI::render()
   if (!state.bLoaded) {
     loadActions(state);
     loadPackaging(state);
+    loadSettings(state);
+    loadGeneral(state);
   }
 
   ImGui::SetNextWindowSize(ImVec2(kWindowWidth, kWindowHeight), ImGuiCond_FirstUseEver);
@@ -1094,11 +1778,32 @@ ProjectSettingsUI::render()
   if (ImGui::Begin(ICON_FA_COGS "  Project Settings###ProjectSettings", &bVisible)) {
     if (ImGui::BeginChild("##sections", ImVec2(kSectionListWidth, 0.0f),
                           ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeX)) {
+      ImGui::SetNextItemWidth(-FLT_MIN);
+      ImGui::InputTextWithHint("##search", ICON_FA_SEARCH "  Search", state.search,
+                               sizeof(state.search));
+      ImGui::SetItemTooltip("Filters the sections and their rows: action names, scenes, and "
+                            "setting names or help");
+      bool bCurrentShown = false;
+      ProjectSettingsSection firstShown = ProjectSettingsSection::COUNT;
       for (uint32 i = 0; i < static_cast<uint32>(ProjectSettingsSection::COUNT); ++i) {
         const ProjectSettingsSection section = static_cast<ProjectSettingsSection>(i);
+        if (!sectionHasMatches(state, section)) {
+          continue;
+        }
+        if (firstShown == ProjectSettingsSection::COUNT) {
+          firstShown = section;
+        }
+        bCurrentShown |= state.section == section;
         if (ImGui::Selectable(kSectionNames[i], state.section == section)) {
           state.section = section;
         }
+      }
+      if (firstShown == ProjectSettingsSection::COUNT) {
+        ImGui::TextDisabled("Nothing matches.");
+      }
+      // A search that empties the shown section moves to the first one with matches.
+      else if (!bCurrentShown) {
+        state.section = firstShown;
       }
     }
     ImGui::EndChild();
@@ -1106,11 +1811,17 @@ ProjectSettingsUI::render()
     ImGui::SameLine();
     if (ImGui::BeginChild("##section")) {
       switch (state.section) {
+      case ProjectSettingsSection::General:
+        renderGeneralSection(state);
+        break;
       case ProjectSettingsSection::Input:
         renderInputSection(state);
         break;
       case ProjectSettingsSection::Packaging:
         renderPackagingSection(state);
+        break;
+      case ProjectSettingsSection::Settings:
+        renderSettingsSection(state);
         break;
       default:
         break;

@@ -63,6 +63,8 @@ CH_LOG_DECLARE_STATIC(ContentAssetUILog, All);
 namespace ContentAssetUIVars {
 // Variable to control the visibility of the file explorer
 static bool bShowContentWindow = false;
+// Asked for by other windows; shown by the next frame the browser draws.
+static WeakPtr<IAsset> g_assetToReveal;
 } // namespace ContentAssetUIVars
 using namespace ContentAssetUIVars;
 
@@ -308,10 +310,23 @@ ContentAssetUI::renderContentAssetUI()
   renderMoveConfirmationPopup();
   syncAssetSelection();
 
+  const SPtr<IAsset> assetToReveal = g_assetToReveal.lock();
+  if (assetToReveal) {
+    ImGui::SetNextWindowFocus();
+  }
   if (!ImGui::Begin(ICON_FA_FOLDER_OPEN "  Content Browser###ContentBrowser",
                     &bShowContentWindow)) {
     ImGui::End();
     return;
+  }
+
+  if (assetToReveal) {
+    g_assetToReveal.reset();
+    // A search would hide the folder's other assets and could hide this one.
+    m_searchBuffer[0] = '\0';
+    m_needsFilterUpdate = true;
+    requestFolder(findFolder(Path(assetToReveal->getAssetPath())));
+    selectOnlyAsset(assetToReveal);
   }
 
   reportShortcutContext();
@@ -2264,6 +2279,14 @@ ContentAssetUI::handleFolderContextMenu(uint32 folderIndex)
     ImGui::SetItemTooltip("An asset inside is loaded.");
   }
   ImGui::EndPopup();
+}
+
+/*
+ */
+void
+ContentAssetUI::revealAsset(const SPtr<IAsset>& asset)
+{
+  g_assetToReveal = asset;
 }
 
 /*

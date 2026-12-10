@@ -57,6 +57,12 @@ class ContentAssetUI
   static void
   openAsset(const SPtr<IAsset>& asset);
 
+  /**
+   * Brings the browser forward on the asset's folder with only the asset selected.
+   */
+  static void
+  revealAsset(const SPtr<IAsset>& asset);
+
  private:
   void
   renderDeleteConfirmationPopup();
