@@ -358,10 +358,13 @@ setFilePath(WindowsState& state, const WIDECHAR* extension) noexcept
   appendWide(state.filePath, extension);
 }
 
-void
-writeMiniDump(CrashReportWriter& report, WindowsState& state) noexcept
+/*
+ * One try at the dump file; CREATE_ALWAYS replaces what an earlier failed try left.
+ * Returns 0 or the error.
+ */
+DWORD
+tryWriteMiniDump(WindowsState& state, MINIDUMP_EXCEPTION_INFORMATION* exceptionInfo) noexcept
 {
-  setFilePath(state, L".dmp");
   const HANDLE file = CreateFileW(state.filePath,
                                   GENERIC_WRITE,
                                   0,
@@ -369,35 +372,54 @@ writeMiniDump(CrashReportWriter& report, WindowsState& state) noexcept
                                   CREATE_ALWAYS,
                                   FILE_ATTRIBUTE_NORMAL,
                                   nullptr);
-  report.append("Memory dump: ");
   if (file == INVALID_HANDLE_VALUE) {
-    report.append("could not be created, error ");
-    report.appendNumber(GetLastError());
-    report.append("\n");
-    return;
+    return GetLastError();
   }
-
-  MINIDUMP_EXCEPTION_INFORMATION exceptionInfo{};
-  exceptionInfo.ThreadId = state.faultingThreadId;
-  exceptionInfo.ExceptionPointers = state.exception;
-  exceptionInfo.ClientPointers = FALSE;
   const BOOL bWritten = MiniDumpWriteDump(GetCurrentProcess(),
                                           GetCurrentProcessId(),
                                           file,
                                           getMiniDumpType(),
-                                          &exceptionInfo,
+                                          exceptionInfo,
                                           nullptr,
                                           nullptr);
-  const DWORD error = GetLastError();
+  const DWORD error = bWritten ? 0 : GetLastError();
   CloseHandle(file);
-  if (bWritten) {
+  return error;
+}
+
+void
+writeMiniDump(CrashReportWriter& report, WindowsState& state) noexcept
+{
+  setFilePath(state, L".dmp");
+  MINIDUMP_EXCEPTION_INFORMATION exceptionInfo{};
+  exceptionInfo.ThreadId = state.faultingThreadId;
+  exceptionInfo.ExceptionPointers = state.exception;
+  exceptionInfo.ClientPointers = FALSE;
+  DWORD error = tryWriteMiniDump(state, state.exception ? &exceptionInfo : nullptr);
+  // The dump writer may refuse a context the handler captured itself (fatal errors raise no
+  // exception), failing with ERROR_INVALID_USER_BUFFER. Without the exception the dump still
+  // holds every thread and the memory, and the report already has the call stack.
+  const bool bRetryWithoutException = error != 0 && state.exception != nullptr;
+  const DWORD firstError = error;
+  if (bRetryWithoutException) {
+    error = tryWriteMiniDump(state, nullptr);
+  }
+  report.append("Memory dump: ");
+  if (error == 0) {
     report.append(CrashDetail::getApplicationName());
-    report.append(".dmp\n");
+    report.append(".dmp");
+    if (bRetryWithoutException) {
+      report.append(" (without the exception, which failed with error ");
+      report.appendHex(firstError, 8);
+      report.append(")");
+    }
+    report.append("\n");
   }
   else {
     report.append("failed, error ");
     report.appendHex(error, 8);
     report.append("\n");
+    DeleteFileW(state.filePath);
   }
 }
 
