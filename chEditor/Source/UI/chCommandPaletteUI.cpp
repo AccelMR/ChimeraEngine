@@ -11,6 +11,7 @@
 #include "../../Content/Fonts/IconsFontAwsome5.h"
 #include "chAlgorithm.h"
 #include "chAssetManager.h"
+#include "chConsoleVariable.h"
 #include "chContentAssetUI.h"
 #include "chEditorCommands.h"
 #include "chEditorScene.h"
@@ -26,11 +27,13 @@
 
 #if USING(CH_CONSOLE)
 #include "chConsole.h"
-#include "chConsoleVariable.h"
 #endif // USING(CH_CONSOLE)
 
 namespace chEngineSDK {
 namespace {
+ConfigDataKey g_dataRecent("CommandPalette.Recent",
+                            "What the command palette picked last, newest first.");
+
 constexpr SIZE_T kMaxRecent = 20;
 constexpr SIZE_T kMaxEntries = 1000;
 constexpr int32 kVisibleRows = 12;

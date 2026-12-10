@@ -221,6 +221,8 @@ EditorApplication::destroyModules()
   m_viewportTarget.reset();
   m_sceneRenderer.reset();
   EditorSelection::setSelectedGameObject(nullptr);
+  // A selected asset would otherwise keep its GPU data past the graphics API.
+  EditorSelection::setSelectedAsset(nullptr);
   EditorScene::shutDown();
 
   if (SceneManager::isStarted()) {
