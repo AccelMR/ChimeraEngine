@@ -272,7 +272,7 @@ EditorApplication::update(const float deltaTime)
   AssetManager::instance().update();
   // The panels say again which of them has the keyboard while the UI is built.
   EditorCommands::beginFrame();
-    // A minimized window draws nothing, so no UI frame is built for it either.
+  // A minimized window draws nothing, so no UI frame is built for it either.
   m_bViewportDrawn = false;
   m_bViewportHovered = false;
   m_bViewportFocused = false;

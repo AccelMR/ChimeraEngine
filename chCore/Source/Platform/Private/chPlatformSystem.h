@@ -24,10 +24,17 @@ class PlatformSystem
  public:
   /**
    * Starts arguments[0] with the rest as its command line and returns without waiting for
-   * it. The new process outlives this one.
+   * it. The new process outlives this one. On failure outError (when given) gets the reason.
    */
   NODISCARD static bool
-  launchProcess(const Vector<String>& arguments);
+  launchProcess(const Vector<String>& arguments, String* outError = nullptr);
+
+  /**
+   * A message box with an error and a Close button. Works with no window and before or after
+   * the platform starts, so it can report what happens around the application.
+   */
+  static void
+  showErrorDialog(const String& title, const String& message);
 
   /**
    * Folder where this user's data for the application can be written (AppData on Windows,

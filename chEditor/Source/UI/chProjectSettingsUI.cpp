@@ -1441,7 +1441,7 @@ renderVariableRow(SettingsState& state, VariableEntry& entry, const ANSICHAR* la
   if (bSetByProject) {
     ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_CheckMark));
   }
-  InspectorWidgetsUI::label(label, variable.getHelp().c_str());
+  InspectorWidgetsUI::label(label);
   if (bSetByProject) {
     ImGui::PopStyleColor();
   }

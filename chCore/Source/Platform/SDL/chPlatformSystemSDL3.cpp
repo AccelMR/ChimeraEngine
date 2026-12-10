@@ -60,9 +60,12 @@ getInheritedIO(FILE* stream)
 /*
  */
 bool
-PlatformSystem::launchProcess(const Vector<String>& arguments)
+PlatformSystem::launchProcess(const Vector<String>& arguments, String* outError)
 {
   if (arguments.empty()) {
+    if (outError) {
+      *outError = "There is no program to start.";
+    }
     return false;
   }
 
@@ -86,6 +89,9 @@ PlatformSystem::launchProcess(const Vector<String>& arguments)
   SDL_DestroyProperties(properties);
   if (!process) {
     CH_LOG_ERROR(PlatformSystemLog, "Could not start {0}: {1}", arguments[0], SDL_GetError());
+    if (outError) {
+      *outError = SDL_GetError();
+    }
     return false;
   }
   // Only the handle goes; the process keeps running.
@@ -113,6 +119,17 @@ PlatformSystem::getUserDataDirectory(StringView organization, StringView applica
     text.pop_back();
   }
   return Path(std::move(text));
+}
+
+/*
+ */
+void
+PlatformSystem::showErrorDialog(const String& title, const String& message)
+{
+  if (!SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, title.c_str(), message.c_str(), nullptr)) {
+    CH_LOG_ERROR(PlatformSystemLog, "Could not show the message \"{0}\": {1}", title,
+                 SDL_GetError());
+  }
 }
 
 /*
