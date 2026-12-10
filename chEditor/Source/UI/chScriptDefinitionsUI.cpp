@@ -9,18 +9,13 @@
 /************************************************************************/
 #include "chScriptDefinitionsUI.h"
 
+#include "chEditorNotifications.h"
 #include "chEnginePaths.h"
 #include "chFileSystem.h"
 #include "chLogger.h"
 #include "chScriptApi.h"
 #include "chScriptManager.h"
 
-#include "imgui.h"
-#include "imgui_internal.h"
-
-#include "../../Content/Fonts/IconsFontAwsome5.h"
-
-#include <cfloat>
 #include <cstring>
 
 namespace chEngineSDK {
@@ -32,25 +27,13 @@ namespace {
 constexpr const ANSICHAR* kDefinitionFolder = "Saved/ScriptDefinitions";
 constexpr const ANSICHAR* kDefinitionFile = "/Saved/ScriptDefinitions/chimera.d.lua";
 constexpr const ANSICHAR* kLuaLsConfigFile = ".luarc.json";
-constexpr double kResultSeconds = 4.0;
-constexpr ImVec4 kErrorColor(1.0f, 0.4f, 0.4f, 1.0f);
-constexpr ImVec4 kSuccessColor(0.5f, 0.9f, 0.5f, 1.0f);
-
-enum class Step : uint8 {
-  Idle,
-  // The window shows its bar for one frame before the files are written.
-  Pending,
-  Writing,
-  Done
-};
 
 struct DefinitionsState
 {
-  Step step = Step::Idle;
+  bool bPending = false;
   bool bDefinitionsChanged = false;
   bool bConfigWritten = false;
   String error;
-  double resultTime = -1.0;
 };
 
 DefinitionsState&
@@ -126,9 +109,7 @@ ScriptDefinitionsUI::requestUpdate()
 {
   DefinitionsState& state = getState();
   state = DefinitionsState();
-  if (EnginePaths::hasProject()) {
-    state.step = Step::Pending;
-  }
+  state.bPending = EnginePaths::hasProject();
 }
 
 /*
@@ -137,68 +118,29 @@ void
 ScriptDefinitionsUI::render()
 {
   DefinitionsState& state = getState();
-  if (state.step == Step::Idle) {
+  if (!state.bPending) {
     return;
   }
-  if (state.step == Step::Writing) {
-    writeFiles(state);
-    state.step = Step::Done;
-    state.resultTime = ImGui::GetTime();
-  }
+  state.bPending = false;
+  writeFiles(state);
 
-  const ImGuiViewport* viewport = ImGui::GetMainViewport();
-  const float margin = ImGui::GetFontSize();
-  ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + viewport->WorkSize.x - margin,
-                                 viewport->WorkPos.y + viewport->WorkSize.y - margin),
-                          ImGuiCond_Always, ImVec2(1.0f, 1.0f));
-  const float width = ImGui::GetFontSize() * 22.0f;
-  ImGui::SetNextWindowSizeConstraints(ImVec2(width, 0.0f), ImVec2(width, FLT_MAX));
-  constexpr ImGuiWindowFlags kFlags = ImGuiWindowFlags_AlwaysAutoResize |
-                                      ImGuiWindowFlags_NoCollapse |
-                                      ImGuiWindowFlags_NoDocking |
-                                      ImGuiWindowFlags_NoSavedSettings |
-                                      ImGuiWindowFlags_NoFocusOnAppearing |
-                                      ImGuiWindowFlags_NoMove;
-  bool bClose = false;
-  if (ImGui::Begin(ICON_FA_CODE "  Script Definitions###ScriptDefinitions", nullptr, kFlags)) {
-    // Opens with the project, before the dock space exists, which would cover it; kept in
-    // front without taking the keyboard from the panels.
-    ImGui::BringWindowToDisplayFront(ImGui::GetCurrentWindow());
-    if (state.step == Step::Pending) {
-      ImGui::TextUnformatted("Writing the script API for code editors...");
-      ImGui::ProgressBar(-static_cast<float>(ImGui::GetTime()), ImVec2(-FLT_MIN, 0.0f), "");
-      state.step = Step::Writing;
-    }
-    else if (!state.error.empty()) {
-      ImGui::PushStyleColor(ImGuiCol_Text, kErrorColor);
-      ImGui::TextWrapped(ICON_FA_TIMES_CIRCLE "  %s", state.error.c_str());
-      ImGui::PopStyleColor();
-      bClose = ImGui::Button("Close");
-    }
-    else {
-      ImGui::PushStyleColor(ImGuiCol_Text, kSuccessColor);
-      ImGui::TextWrapped(ICON_FA_CHECK_CIRCLE "  %s",
-                         state.bDefinitionsChanged ? "Script API written."
-                                                   : "Script API is up to date.");
-      ImGui::PopStyleColor();
-      ImGui::TextDisabled("%s", kDefinitionFolder);
-      if (state.bConfigWritten) {
-        ImGui::TextDisabled("%s created.", kLuaLsConfigFile);
-      }
-      ImGui::TextWrapped("Open the project folder in a code editor with the Lua language "
-                         "server (LuaLS) to complete the engine API.");
-
-      // Stays while the mouse is over it, then goes away on its own.
-      if (ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows)) {
-        state.resultTime = ImGui::GetTime();
-      }
-      bClose = ImGui::GetTime() - state.resultTime > kResultSeconds;
-    }
+  if (!state.error.empty()) {
+    EditorNotifications::notify(NotificationLevel::Error, "Script API not written",
+                                state.error);
+    return;
   }
-  ImGui::End();
-  if (bClose) {
-    state.step = Step::Idle;
+  // Nothing to say when the files already held this API.
+  if (!state.bDefinitionsChanged && !state.bConfigWritten) {
+    return;
   }
+  String text = String(kDefinitionFolder) + ". Open the project folder in a code editor "
+                                            "with the Lua language server (LuaLS) to "
+                                            "complete the engine API.";
+  if (state.bConfigWritten) {
+    text += String(" ") + kLuaLsConfigFile + " created.";
+  }
+  EditorNotifications::notify(NotificationLevel::Success, "Script API written for code editors",
+                              text);
 }
 
 } // namespace chEngineSDK

@@ -44,6 +44,25 @@ class ContentAssetUI
   NODISCARD const Path&
   getCurrentFolderPath() const;
 
+  /**
+   * Starts renaming the selected folder, else the selected asset.
+   */
+  void
+  renameSelected();
+
+  /**
+   * Opens what can be opened: scenes, prefabs in prefab mode, scripts in the program the
+   * system uses for .lua files; the rest goes to the Asset Inspector.
+   */
+  static void
+  openAsset(const SPtr<IAsset>& asset);
+
+  /**
+   * Brings the browser forward on the asset's folder with only the asset selected.
+   */
+  static void
+  revealAsset(const SPtr<IAsset>& asset);
+
  private:
   void
   renderDeleteConfirmationPopup();
@@ -86,11 +105,8 @@ class ContentAssetUI
   NODISCARD int32
   findRenameFocusItem() const;
 
-  /**
-   * F2 renames the selected folder, else the selected asset.
-   */
   void
-  handleRenameShortcut();
+  reportShortcutContext();
 
   /**
    * Makes the last ImGui item a drag source for the folder, so it can be moved.
@@ -348,13 +364,6 @@ class ContentAssetUI
    */
   void
   onAssetCreated(const SPtr<IAsset>& asset);
-
-  /**
-   * Opens what can be opened: scenes, prefabs in prefab mode, scripts in the program the
-   * system uses for .lua files; the rest goes to the Asset Inspector.
-   */
-  void
-  openAsset(const SPtr<IAsset>& asset);
 
   /**
    * Empty while searching, because a search lists the assets of every subfolder.

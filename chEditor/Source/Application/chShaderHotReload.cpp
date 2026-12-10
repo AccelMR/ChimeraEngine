@@ -12,6 +12,7 @@
 #include "chAssetCodecManager.h"
 #include "chAssetManager.h"
 #include "chConsoleVariable.h"
+#include "chEditorNotifications.h"
 #include "chFileSystem.h"
 #include "chHash.h"
 #include "chLogger.h"
@@ -145,11 +146,20 @@ ShaderHotReload::compileAgain(const SPtr<ShaderAsset>& asset)
   }
   // Short enough to run here: a project shader is one small file.
   ImportProgress progress;
-  if (!task->readSource(progress)) {
-    return false;
-  }
-  const bool bCompiled = task->createAssets(Path(asset->getAssetPath())) != nullptr;
+  const bool bCompiled = task->readSource(progress) &&
+                         task->createAssets(Path(asset->getAssetPath())) != nullptr;
   getState().signatures[asset->getUUID()] = computeSignature(*asset);
+  if (bCompiled) {
+    EditorNotifications::notifyBrief(NotificationLevel::Success, "Shader compiled",
+                                     asset->getName());
+  }
+  else {
+    const String& error = asset->getCompileError();
+    EditorNotifications::notify(NotificationLevel::Error,
+                                String("Shader ") + asset->getName() + " did not compile",
+                                error.empty() ? StringView("See the Output Log.")
+                                              : StringView(error));
+  }
   return bCompiled;
 }
 

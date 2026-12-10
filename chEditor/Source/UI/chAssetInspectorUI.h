@@ -18,7 +18,8 @@ class IAsset;
  * stays on the selected GameObject while assets are picked or dragged. Double clicking an
  * asset in the Content Browser opens it here: a model's nodes, meshes, materials and clips,
  * a texture's image, a material's values, a skeleton's bones, a clip's tracks. Only the
- * asset opened last is shown; it loads when opened. The window stays open between sessions.
+ * asset opened last is shown; it loads when opened, keeps a back and forward history, and can
+ * be locked so other opens leave it alone. The window stays open between sessions.
  */
 class AssetInspectorUI
 {
@@ -27,7 +28,8 @@ class AssetInspectorUI
   render();
 
   /**
-   * Shows the asset (loading it first) and brings the window to the front.
+   * Shows the asset (loading it first) and brings the window to the front. While locked it
+   * only notifies.
    */
   static void
   open(const SPtr<IAsset>& asset);

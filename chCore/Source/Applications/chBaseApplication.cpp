@@ -292,8 +292,16 @@ BaseApplication::launch(int32 argc,
   if (relaunch.bRequested) {
     relaunch.arguments.insert(relaunch.arguments.begin(),
                               FileSystem::getExecutablePath().toString());
-    if (!PlatformSystem::launchProcess(relaunch.arguments)) {
+    String error;
+    if (!PlatformSystem::launchProcess(relaunch.arguments, &error)) {
       exitCode = 1;
+      // The window is gone and the log closed, so only a message box can still tell the user.
+      String message("The program closed to start again, but the new run could not be "
+                     "started:\n\n");
+      message += error;
+      message += "\n\nCommand line:\n";
+      message += StringUtils::join(relaunch.arguments, " ");
+      PlatformSystem::showErrorDialog("Could not start again", message);
     }
   }
   CrashHandler::removeCallback(&appendEngineCrashInfo);

@@ -15,6 +15,7 @@
 #include "chConsoleVariable.h"
 #include "chEditorScene.h"
 #include "chEngineConfig.h"
+#include "chEditorNotifications.h"
 #include "chEnginePaths.h"
 #include "chFileSystem.h"
 #include "chJobSystem.h"
@@ -28,6 +29,7 @@
 #include "chStringUtils.h"
 
 #include "imgui.h"
+#include "imgui_internal.h"
 
 #include "../../Content/Fonts/IconsFontAwsome5.h"
 
@@ -102,7 +104,7 @@ constexpr const ANSICHAR* kKeepScriptLinesKey = "KeepScriptLines";
 constexpr const ANSICHAR* kKeepSymbolsKey = "KeepSymbols";
 
 // A finished package stays on screen this long, unless the mouse is over it.
-constexpr double kResultSeconds = 8.0;
+constexpr float kResultSeconds = 8.0f;
 constexpr SIZE_T kMaxSceneRows = 8;
 
 enum class BrowseTarget : uint8
@@ -155,8 +157,6 @@ struct DialogState
   // The package being written. The worker only touches progress and result, and result is
   // only read after bJobDone is seen true.
   bool bJobShown = false;
-  // Set when a job starts, so its window comes in front of the docked panels once.
-  bool bJobAppearing = false;
   String jobName;
   Path jobDirectory;
   uint32 missingAssetCount = 0;
@@ -166,8 +166,7 @@ struct DialogState
   PackageDesc jobDesc;
   PackageResult result;
   Atomic<bool> bJobDone{false};
-  // When the result was first drawn; the window closes kResultSeconds later.
-  double resultTime = -1.0;
+  EditorNotifications::TaskId taskId = EditorNotifications::NO_TASK;
 };
 
 DialogState&
@@ -456,6 +455,15 @@ finishWithError(DialogState& state, String error)
   state.bJobDone.store(true, std::memory_order_release);
 }
 
+void
+cancelPackage(void* userData)
+{
+  DialogState& state = *static_cast<DialogState*>(userData);
+  if (state.progress) {
+    state.progress->bCancelRequested.store(true);
+  }
+}
+
 /*
  * Finds the assets on the main thread (the asset manager is not thread safe), then copies
  * them on a worker so the editor keeps drawing.
@@ -464,12 +472,11 @@ void
 startPackage(DialogState& state, const Path& binaryDirectory, bool bDevelopment)
 {
   state.bJobShown = true;
-  state.bJobAppearing = true;
   state.bJobDone.store(false, std::memory_order_relaxed);
-  state.resultTime = -1.0;
   state.missingAssetCount = 0;
   state.jobName = state.gameName;
   state.progress = chMakeUnique<PackageProgress>();
+  state.taskId = EditorNotifications::beginTask("Packaging " + state.jobName, cancelPackage, &state);
 
   String folderName(state.gameName);
   const SIZE_T configurationIndex = static_cast<SIZE_T>(state.configuration);
@@ -574,6 +581,8 @@ startPackage(DialogState& state, const Path& binaryDirectory, bool bDevelopment)
 void
 endJob(DialogState& state)
 {
+  EditorNotifications::endTask(state.taskId);
+  state.taskId = EditorNotifications::NO_TASK;
   JobSystem::wait(state.worker);
   state.worker = {};
   state.progress.reset();
@@ -594,120 +603,79 @@ openFolder(const Path& directory)
 }
 
 /*
- * In the bottom right corner like the import progress, while the copy runs and for a
- * moment after.
+ * Shows the result as a notification once the job ends.
  */
 void
-renderJobWindow(DialogState& state)
+notifyResult(const DialogState& state)
+{
+  const PackageResult& result = state.result;
+  if (result.bCancelled) {
+    EditorNotifications::notify(NotificationLevel::Info, "Package cancelled",
+                                "Nothing was kept.");
+    return;
+  }
+  if (!result.bSucceeded) {
+    EditorNotifications::notify(NotificationLevel::Error, "Package failed", result.error);
+    return;
+  }
+
+  String text = StringUtils::format("{} assets and {} binary files in {}",
+                                    result.assetFileCount, result.binaryFileCount,
+                                    state.jobDirectory.toString());
+  const AssetCookStats& stats = result.cookStats;
+  if (stats.textureBytesBefore > 0) {
+    constexpr double kMegabyte = 1024.0 * 1024.0;
+    text += StringUtils::format("\nTextures: {} compressed, {} from the cache, {} kept; "
+                                "{:.1f} MB became {:.1f} MB.",
+                                stats.compressedTextures, stats.cachedTextures,
+                                stats.keptTextures,
+                                static_cast<double>(stats.textureBytesBefore) / kMegabyte,
+                                static_cast<double>(stats.textureBytesAfter) / kMegabyte);
+  }
+  if (result.symbolFileCount > 0) {
+    text += StringUtils::format("\nSymbols ({} files) in {}", result.symbolFileCount,
+                                getSymbolsDirectory(state).toString());
+  }
+  if (state.missingAssetCount > 0) {
+    text += StringUtils::format("\n{} referenced assets do not exist; see the Output Log.",
+                                state.missingAssetCount);
+  }
+  EditorNotifications::notify(NotificationDesc{
+      .level = state.missingAssetCount > 0 ? NotificationLevel::Warning
+                                           : NotificationLevel::Success,
+      .title = "Packaged " + state.jobName,
+      .text = std::move(text),
+      .seconds = kResultSeconds,
+      .actionLabel = ICON_FA_FOLDER_OPEN "  Open Folder",
+      .action = [directory = state.jobDirectory]() { openFolder(directory); }});
+}
+
+/*
+ * Feeds the job's progress to its task, and ends both once the copy is done.
+ */
+void
+updateJob(DialogState& state)
 {
   if (!state.bJobShown) {
     return;
   }
-  const bool bDone = state.bJobDone.load(std::memory_order_acquire);
-  if (bDone && state.worker.isValid()) {
-    JobSystem::wait(state.worker);
-    state.worker = {};
-  }
-
-  const ImGuiViewport* viewport = ImGui::GetMainViewport();
-  const ImVec2 corner(viewport->WorkPos.x + viewport->WorkSize.x,
-                      viewport->WorkPos.y + viewport->WorkSize.y);
-  const float margin = ImGui::GetFontSize();
-  ImGui::SetNextWindowPos(ImVec2(corner.x - margin, corner.y - margin), ImGuiCond_Appearing,
-                          ImVec2(1.0f, 1.0f));
-  const float width = ImGui::GetFontSize() * 22.0f;
-  ImGui::SetNextWindowSizeConstraints(ImVec2(width, 0.0f), ImVec2(width, FLT_MAX));
-  constexpr ImGuiWindowFlags kFlags = ImGuiWindowFlags_AlwaysAutoResize |
-                                      ImGuiWindowFlags_NoCollapse |
-                                      ImGuiWindowFlags_NoDocking |
-                                      ImGuiWindowFlags_NoSavedSettings;
-  bool bClose = false;
-  if (state.bJobAppearing) {
-    ImGui::SetNextWindowFocus();
-    state.bJobAppearing = false;
-  }
-  if (ImGui::Begin(ICON_FA_BOX_OPEN "  Packaging###PackageProgress", nullptr, kFlags)) {
-    ImGui::TextUnformatted(state.jobName.c_str());
-    const ImVec2 barSize(-FLT_MIN, 0.0f);
-    if (!bDone) {
-      const PackageProgress& progress = *state.progress;
-      const uint32 total = progress.totalFiles.load(std::memory_order_relaxed);
-      const uint32 copied = progress.copiedFiles.load(std::memory_order_relaxed);
-      if (total == 0) {
-        ImGui::TextDisabled("Listing files...");
-        ImGui::ProgressBar(-static_cast<float>(ImGui::GetTime()), barSize, "");
-      }
-      else {
-        ImGui::TextDisabled("Copying file %u of %u", copied, total);
-        ImGui::ProgressBar(static_cast<float>(copied) / static_cast<float>(total), barSize);
-      }
-      const bool bCancelling = state.progress->bCancelRequested.load();
-      ImGui::BeginDisabled(bCancelling);
-      if (ImGui::Button(bCancelling ? "Cancelling..." : "Cancel")) {
-        state.progress->bCancelRequested.store(true);
-      }
-      ImGui::EndDisabled();
-    }
-    else {
-      if (state.resultTime < 0.0) {
-        state.resultTime = ImGui::GetTime();
-      }
-      const PackageResult& result = state.result;
-      if (result.bSucceeded) {
-        ImGui::PushStyleColor(ImGuiCol_Text, kSuccessColor);
-        ImGui::TextWrapped(ICON_FA_CHECK_CIRCLE "  Done: %u assets and %u binary files.",
-                           result.assetFileCount, result.binaryFileCount);
-        if (result.symbolFileCount > 0) {
-          ImGui::TextWrapped("Symbols (%u files) in %s", result.symbolFileCount,
-                             getSymbolsDirectory(state).toString().c_str());
-        }
-        ImGui::PopStyleColor();
-        const AssetCookStats& stats = result.cookStats;
-        if (stats.textureBytesBefore > 0) {
-          constexpr double kMegabyte = 1024.0 * 1024.0;
-          ImGui::TextWrapped("Textures: %u compressed, %u from the cache, %u kept; %.1f MB "
-                             "became %.1f MB.",
-                             stats.compressedTextures, stats.cachedTextures,
-                             stats.keptTextures,
-                             static_cast<double>(stats.textureBytesBefore) / kMegabyte,
-                             static_cast<double>(stats.textureBytesAfter) / kMegabyte);
-        }
-        ImGui::TextWrapped("%s", state.jobDirectory.toString().c_str());
-        if (state.missingAssetCount > 0) {
-          ImGui::PushStyleColor(ImGuiCol_Text, kWarningColor);
-          ImGui::TextWrapped("%u referenced assets do not exist; see the Output Log.",
-                             state.missingAssetCount);
-          ImGui::PopStyleColor();
-        }
-        if (ImGui::Button(ICON_FA_FOLDER_OPEN "  Open Folder")) {
-          openFolder(state.jobDirectory);
-        }
-        ImGui::SameLine();
-      }
-      else if (result.bCancelled) {
-        ImGui::TextDisabled("Cancelled; nothing was kept.");
-      }
-      else {
-        ImGui::PushStyleColor(ImGuiCol_Text, kErrorColor);
-        ImGui::TextWrapped(ICON_FA_TIMES_CIRCLE "  %s", result.error.c_str());
-        ImGui::PopStyleColor();
-      }
-      bClose = ImGui::Button("Close");
-
-      // A failure waits for the user; a success or a cancel goes away on its own.
-      if (ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows)) {
-        state.resultTime = ImGui::GetTime();
-      }
-      else if (!result.error.empty() && !result.bCancelled) {
-        state.resultTime = ImGui::GetTime();
-      }
-      bClose = bClose || ImGui::GetTime() - state.resultTime > kResultSeconds;
-    }
-  }
-  ImGui::End();
-  if (bClose) {
+  if (state.bJobDone.load(std::memory_order_acquire)) {
+    notifyResult(state);
     endJob(state);
+    return;
   }
+
+  const PackageProgress& progress = *state.progress;
+  const uint32 total = progress.totalFiles.load(std::memory_order_relaxed);
+  const uint32 copied = progress.copiedFiles.load(std::memory_order_relaxed);
+  if (total == 0) {
+    EditorNotifications::setTaskProgress(state.taskId, -1.0f, "Listing files...");
+    return;
+  }
+  ANSICHAR label[64];
+  ImFormatString(label, sizeof(label), "Copying file %u of %u", copied, total);
+  EditorNotifications::setTaskProgress(
+      state.taskId, static_cast<float>(copied) / static_cast<float>(total), label);
 }
 
 void
@@ -991,7 +959,7 @@ PackageDialog::render()
 {
   DialogState& state = getState();
   takeChosenFolder(state);
-  renderJobWindow(state);
+  updateJob(state);
   if (state.bOpenRequested) {
     ImGui::OpenPopup(kPopupName);
     state.bOpenRequested = false;

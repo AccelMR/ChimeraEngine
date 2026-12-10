@@ -19,6 +19,19 @@ namespace chEngineSDK {
 
 /*
  */
+bool
+RenderFrame::isHidden(const GameObject* owner) const
+{
+#if USING(CH_EDITOR)
+  return m_hiddenObjects && owner && m_hiddenObjects->contains(owner);
+#else
+  CH_PARAMETER_UNUSED(owner);
+  return false;
+#endif // USING(CH_EDITOR)
+}
+
+/*
+ */
 void
 RenderFrame::extract(const Scene& scene,
                      const Camera& camera,
@@ -44,7 +57,7 @@ RenderFrame::extract(const Scene& scene,
   const Span<const RenderItem> slots = scene.getRenderItemSlots();
   for (SIZE_T slot = 0; slot < slots.size(); ++slot) {
     const RenderItem& item = slots[slot];
-    if (!item.mesh) {
+    if (!item.mesh || isHidden(item.owner)) {
       continue;
     }
     RenderItem& copy = m_items.emplace_back(item);
@@ -65,7 +78,7 @@ RenderFrame::extract(const Scene& scene,
   }
   m_lights.clear();
   for (const LightItem& light : scene.getLightSlots()) {
-    if (light.bInUse) {
+    if (light.bInUse && !isHidden(light.owner)) {
       m_lights.push_back(light);
     }
   }
@@ -76,7 +89,7 @@ RenderFrame::extract(const Scene& scene,
   m_sprites.clear();
   m_sprites.reserve(scene.getSpriteCount() + frameSprites.size() + fixedSprites.size());
   for (const SpriteItem& sprite : scene.getSpriteSlots()) {
-    if (sprite.bInUse) {
+    if (sprite.bInUse && !isHidden(sprite.owner)) {
       m_sprites.push_back(sprite);
     }
   }
@@ -89,7 +102,7 @@ RenderFrame::extract(const Scene& scene,
   m_glyphRuns.insert(
       m_glyphRuns.end(), fixedDraw.getGlyphRuns().begin(), fixedDraw.getGlyphRuns().end());
   for (const TextItem& text : scene.getTextSlots()) {
-    if (!text.bInUse) {
+    if (!text.bInUse || isHidden(text.owner)) {
       continue;
     }
     m_sprites.insert(m_sprites.end(), text.sprites.begin(), text.sprites.end());
@@ -107,7 +120,7 @@ RenderFrame::extract(const Scene& scene,
                          fixedDraw.getCustomBatches().end());
 
   const SkyLightItem* skyLight = scene.getActiveSkyLight();
-  m_bHasSkyLight = skyLight != nullptr;
+  m_bHasSkyLight = skyLight != nullptr && !isHidden(skyLight->owner);
   if (skyLight) {
     m_skyLight = *skyLight;
   }

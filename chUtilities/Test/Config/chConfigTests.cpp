@@ -199,6 +199,17 @@ TEST_CASE("chUtilities - ConsoleVariable", "[Config]") {
     REQUIRE(var.getSource() == ConsoleVariableSource::Code);
   }
 
+  SECTION("replaceFromString lowers the source and keeps the default text") {
+    ConsoleVariable<float> var("Test.Replace", 0.25f, "");
+    REQUIRE(var.defaultToString() == "0.25");
+    REQUIRE(var.setFromString("2", ConsoleVariableSource::ProjectConfig));
+    REQUIRE(var.replaceFromString(var.defaultToString(), ConsoleVariableSource::Default));
+    REQUIRE(var.get() == 0.25f);
+    REQUIRE(var.getSource() == ConsoleVariableSource::Default);
+    REQUIRE_FALSE(var.replaceFromString("nope", ConsoleVariableSource::EngineConfig));
+    REQUIRE(var.getSource() == ConsoleVariableSource::Default);
+  }
+
   SECTION("find by name or alias, and getAll") {
     ConsoleVariable<int32> var("Test.Find", 1, "", "FindAlias");
 

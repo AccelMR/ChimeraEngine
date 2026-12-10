@@ -57,6 +57,41 @@ class OutputLogUI
     return m_isVisible;
   }
 
+  /**
+   * Errors (and fatal errors) logged since the window last had the focus.
+   */
+  NODISCARD FORCEINLINE uint32
+  getUnseenErrorCount() const noexcept
+  {
+    return m_unseenErrors;
+  }
+
+  NODISCARD FORCEINLINE uint32
+  getUnseenWarningCount() const noexcept
+  {
+    return m_unseenWarnings;
+  }
+
+  /**
+   * Brings the window forward showing only errors and warnings.
+   */
+  void
+  showProblems();
+
+  /**
+   * Puts the keyboard in the search field.
+   */
+  void
+  focusSearch();
+
+#if USING(CH_CONSOLE)
+  /**
+   * Brings the window forward with the keyboard in the command line.
+   */
+  void
+  focusCommandLine();
+#endif // USING(CH_CONSOLE)
+
  private:
   // One row of the table; with collapsing on, the first entry of a group and its size.
   struct LogRow
@@ -108,7 +143,7 @@ class OutputLogUI
   dropRemovedEntries();
 
   void
-  handleShortcuts();
+  reportShortcutContext();
 
   void
   renderToolbar();
@@ -194,6 +229,8 @@ class OutputLogUI
   // Kept entries per verbosity and per category, updated as entries come and go.
   Array<uint32, LEVEL_COUNT> m_levelCounts{};
   Map<String, uint32> m_categoryCounts;
+  uint32 m_unseenErrors = 0;
+  uint32 m_unseenWarnings = 0;
 
   // Rows of the entries that pass the filter, oldest first.
   Vector<LogRow> m_rows;
@@ -209,6 +246,8 @@ class OutputLogUI
   ANSICHAR m_searchBuffer[256] = {0};
   ANSICHAR m_categorySearch[64] = {0};
   bool m_bFocusSearch = false;
+  // Asked between frames; applied when the window is drawn.
+  bool m_bFocusWindowRequested = false;
 
   bool m_needsFilterUpdate = true;
   // Jumps to the last row once, also when the view was not following it.

@@ -41,6 +41,13 @@ struct ViewportArea
 class ViewportTools
 {
  public:
+  enum class Operation : uint32
+  {
+    Translate,
+    Rotate,
+    Scale
+  };
+
   explicit ViewportTools(EditorCamera& editorCamera);
 
   ViewportTools(const ViewportTools&) = delete;
@@ -128,16 +135,30 @@ class ViewportTools
   static void
   setSkeletonsVisible(bool bVisible);
 
- private:
-  enum class Operation : uint32
+  FORCEINLINE void
+  setOperation(Operation operation) noexcept
   {
-    Translate,
-    Rotate,
-    Scale
-  };
+    m_operation = operation;
+  }
 
+  /**
+   * Frames the selected objects with the camera.
+   */
   void
-  handleShortcuts();
+  focusSelection();
+
+  /**
+   * Stops piloting a camera, or clears the selection when none is piloted.
+   */
+  void
+  clearSelectionOrStopPiloting();
+
+ private:
+  /**
+   * Lets the viewport's keyboard shortcuts run while the mouse is over the scene.
+   */
+  void
+  reportShortcutContext();
 
   void
   renderToolbar(bool bEditTools);
@@ -162,12 +183,6 @@ class ViewportTools
 
   void
   handleClickSelection(Scene& scene, const Camera& camera);
-
-  /**
-   * Frames the selected object with the camera.
-   */
-  void
-  focusSelection();
 
   EditorCamera& m_editorCamera;
 

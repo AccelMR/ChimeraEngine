@@ -7,6 +7,7 @@
  */
 /************************************************************************/
 #include "chContentAssetUI.h"
+#include "chEditorCommands.h"
 
 #include <bit>
 #include <cstring>
@@ -62,6 +63,8 @@ CH_LOG_DECLARE_STATIC(ContentAssetUILog, All);
 namespace ContentAssetUIVars {
 // Variable to control the visibility of the file explorer
 static bool bShowContentWindow = false;
+// Asked for by other windows; shown by the next frame the browser draws.
+static WeakPtr<IAsset> g_assetToReveal;
 } // namespace ContentAssetUIVars
 using namespace ContentAssetUIVars;
 
@@ -307,13 +310,26 @@ ContentAssetUI::renderContentAssetUI()
   renderMoveConfirmationPopup();
   syncAssetSelection();
 
+  const SPtr<IAsset> assetToReveal = g_assetToReveal.lock();
+  if (assetToReveal) {
+    ImGui::SetNextWindowFocus();
+  }
   if (!ImGui::Begin(ICON_FA_FOLDER_OPEN "  Content Browser###ContentBrowser",
                     &bShowContentWindow)) {
     ImGui::End();
     return;
   }
 
-  handleRenameShortcut();
+  if (assetToReveal) {
+    g_assetToReveal.reset();
+    // A search would hide the folder's other assets and could hide this one.
+    m_searchBuffer[0] = '\0';
+    m_needsFilterUpdate = true;
+    requestFolder(findFolder(Path(assetToReveal->getAssetPath())));
+    selectOnlyAsset(assetToReveal);
+  }
+
+  reportShortcutContext();
   handleNavigationShortcuts();
   renderToolbar();
   renderFilterChips();
@@ -1174,7 +1190,8 @@ ContentAssetUI::renderAssetContextMenu(const SPtr<IAsset>& asset)
     AssetThumbnails::regenerate(*asset);
   }
 
-  if (ImGui::MenuItem(ICON_FA_I_CURSOR "  Rename", "F2")) {
+  if (ImGui::MenuItem(ICON_FA_I_CURSOR "  Rename",
+                      EditorCommands::getShortcutLabel("ContentBrowser.Rename"))) {
     startInlineRename(asset);
     ImGui::CloseCurrentPopup();
   }
@@ -1381,10 +1398,19 @@ ContentAssetUI::findRenameFocusItem() const
 /*
  */
 void
-ContentAssetUI::handleRenameShortcut()
+ContentAssetUI::reportShortcutContext()
 {
-  if (m_isRenaming || !ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) ||
-      ImGui::GetIO().WantTextInput || !ImGui::IsKeyPressed(ImGuiKey_F2, false)) {
+  if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) {
+    EditorCommands::setContextActive(EditorCommandContext::ContentBrowser);
+  }
+}
+
+/*
+ */
+void
+ContentAssetUI::renameSelected()
+{
+  if (m_isRenaming) {
     return;
   }
   if (m_selectedFolder != INVALID_FOLDER) {
@@ -2206,7 +2232,9 @@ ContentAssetUI::handleFolderContextMenu(uint32 folderIndex)
     requestFolder(folderIndex);
     m_bRevealCurrentFolder = true;
   }
-  if (ImGui::MenuItem(ICON_FA_I_CURSOR "  Rename", "F2", false, folderIndex != 0)) {
+  if (ImGui::MenuItem(ICON_FA_I_CURSOR "  Rename",
+                      EditorCommands::getShortcutLabel("ContentBrowser.Rename"), false,
+                      folderIndex != 0)) {
     // The field is drawn in the folder's tile, so its parent must be the folder shown.
     const uint32 parent = m_folders[folderIndex].parent;
     if (parent != m_currentFolder) {
@@ -2251,6 +2279,14 @@ ContentAssetUI::handleFolderContextMenu(uint32 folderIndex)
     ImGui::SetItemTooltip("An asset inside is loaded.");
   }
   ImGui::EndPopup();
+}
+
+/*
+ */
+void
+ContentAssetUI::revealAsset(const SPtr<IAsset>& asset)
+{
+  g_assetToReveal = asset;
 }
 
 /*

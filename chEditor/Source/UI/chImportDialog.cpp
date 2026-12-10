@@ -11,6 +11,7 @@
 
 #include "chAlgorithm.h"
 #include "chAssetCodec.h"
+#include "chEditorNotifications.h"
 #include "chEnginePaths.h"
 #include "chJobSystem.h"
 #include "chLogger.h"
@@ -77,6 +78,7 @@ struct DialogState
   JobHandle worker;
   bool bReadSucceeded = false;
   Atomic<bool> bReadDone{false};
+  EditorNotifications::TaskId taskId = EditorNotifications::NO_TASK;
   Event<void(const SPtr<IAsset>&)> onImported;
 };
 
@@ -206,6 +208,17 @@ renderTextureOptions(ImportSettings& settings)
 /*
  */
 void
+cancelImport(void* userData)
+{
+  DialogState& state = *static_cast<DialogState*>(userData);
+  if (state.progress) {
+    state.progress->cancel();
+  }
+}
+
+/*
+ */
+void
 startImport(DialogState& state)
 {
   state.task = state.codec->createImportTask(state.sourceFile, state.fileName, state.settings);
@@ -215,6 +228,8 @@ startImport(DialogState& state)
     return;
   }
   state.progress = chMakeUnique<ImportProgress>();
+  state.taskId = EditorNotifications::beginTask(
+      String("Importing ") + state.sourceFile.getFileName(), cancelImport, &state);
   state.bReadSucceeded = false;
   state.bReadDone.store(false, std::memory_order_relaxed);
   state.worker = JobSystem::submit(
@@ -231,6 +246,8 @@ startImport(DialogState& state)
 void
 endImport(DialogState& state)
 {
+  EditorNotifications::endTask(state.taskId);
+  state.taskId = EditorNotifications::NO_TASK;
   state.task.reset();
   state.progress.reset();
   state.codec = nullptr;
@@ -239,40 +256,11 @@ endImport(DialogState& state)
 /*
  */
 void
-renderProgress(DialogState& state)
+updateProgress(DialogState& state)
 {
-  const ImGuiViewport* viewport = ImGui::GetMainViewport();
-  const ImVec2 corner(viewport->WorkPos.x + viewport->WorkSize.x,
-                      viewport->WorkPos.y + viewport->WorkSize.y);
-  const float margin = ImGui::GetFontSize();
-  ImGui::SetNextWindowPos(ImVec2(corner.x - margin, corner.y - margin), ImGuiCond_Appearing,
-                          ImVec2(1.0f, 1.0f));
-  constexpr ImGuiWindowFlags kFlags = ImGuiWindowFlags_AlwaysAutoResize |
-                                      ImGuiWindowFlags_NoCollapse |
-                                      ImGuiWindowFlags_NoDocking |
-                                      ImGuiWindowFlags_NoSavedSettings;
-  if (ImGui::Begin("Importing###ImportProgress", nullptr, kFlags)) {
-    ImportProgress& progress = *state.progress;
-    ImGui::Text("%s", state.sourceFile.getFileName().c_str());
-    ImGui::TextDisabled("%s", progress.getLabel());
-    const ImVec2 barSize(ImGui::GetFontSize() * 18.0f, 0.0f);
-    const float fraction = progress.getFraction();
-    if (fraction < 0.0f) {
-      // A negative fraction draws ImGui's moving bar, for imports that cannot tell.
-      ImGui::ProgressBar(-static_cast<float>(ImGui::GetTime()), barSize, "");
-    }
-    else {
-      ImGui::ProgressBar(fraction, barSize);
-    }
-
-    const bool bCancelled = progress.isCancelled();
-    ImGui::BeginDisabled(bCancelled);
-    if (ImGui::Button(bCancelled ? "Cancelling..." : "Cancel")) {
-      progress.cancel();
-    }
-    ImGui::EndDisabled();
-  }
-  ImGui::End();
+  const ImportProgress& progress = *state.progress;
+  EditorNotifications::setTaskProgress(state.taskId, progress.getFraction(),
+                                       progress.getLabel());
 }
 
 /*
@@ -375,7 +363,7 @@ ImportDialog::render()
   DialogState& state = getState();
   takeChosenFile(state);
   if (state.task) {
-    renderProgress(state);
+    updateProgress(state);
   }
   if (state.bOpenRequested) {
     ImGui::OpenPopup(kPopupName);
@@ -428,20 +416,28 @@ ImportDialog::update()
   JobSystem::wait(state.worker);
   state.worker = {};
 
+  const String fileName = state.sourceFile.getFileName();
   if (state.progress->isCancelled()) {
     CH_LOG_INFO(ImportDialogLog, "Import of {0} cancelled", state.sourceFile);
+    EditorNotifications::notify(NotificationLevel::Info, "Import cancelled", fileName);
   }
   else if (!state.bReadSucceeded) {
     CH_LOG_ERROR(ImportDialogLog, "Failed to import asset: {0}", state.sourceFile);
   }
   else if (const SPtr<IAsset> asset = state.task->createAssets(state.assetFolder)) {
     CH_LOG_INFO(ImportDialogLog, "Imported {0} as {1}", state.sourceFile, asset->getName());
+    EditorNotifications::notify(NotificationLevel::Success, String("Imported ") + asset->getName(),
+                                state.assetFolder.toString());
     endImport(state);
     state.onImported(asset);
     return;
   }
   else {
     CH_LOG_ERROR(ImportDialogLog, "Failed to import asset: {0}", state.sourceFile);
+  }
+  if (!state.progress->isCancelled()) {
+    EditorNotifications::notify(NotificationLevel::Error, "Could not import " + fileName,
+                                "See the Output Log for the reason.");
   }
   endImport(state);
 }

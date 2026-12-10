@@ -7,6 +7,7 @@
  */
 /************************************************************************/
 #include "chOutputLogUI.h"
+#include "chEditorCommands.h"
 
 #include "chAlgorithm.h"
 #include "chConsoleVariable.h"
@@ -19,7 +20,6 @@
 
 #if USING(CH_CONSOLE)
 #include "chConsole.h"
-#include "chInputManager.h"
 #endif // USING(CH_CONSOLE)
 
 #include "imgui.h"
@@ -236,20 +236,12 @@ OutputLogUI::renderOutputLogUI()
   // Flushed even while hidden so the queue does not keep growing.
   flushPendingEntries();
 
-#if USING(CH_CONSOLE)
-  // The backquote takes the user to the command line, unless the game has the keyboard.
-  const bool bGameHasInput =
-      InputManager::isStarted() && InputManager::instance().isGameInputEnabled();
-  if (!bGameHasInput && !ImGui::GetIO().WantTextInput &&
-      ImGui::IsKeyPressed(ImGuiKey_GraveAccent, false)) {
-    m_isVisible = true;
-    m_bFocusCommand = true;
-    ImGui::SetWindowFocus("###OutputLog");
-  }
-#endif // USING(CH_CONSOLE)
-
   if (!m_isVisible) {
     return;
+  }
+  if (m_bFocusWindowRequested) {
+    m_bFocusWindowRequested = false;
+    ImGui::SetNextWindowFocus();
   }
 
   if (!ImGui::Begin(ICON_FA_TERMINAL "  Output Log###OutputLog", &m_isVisible)) {
@@ -257,7 +249,12 @@ OutputLogUI::renderOutputLogUI()
     return;
   }
 
-  handleShortcuts();
+  if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) {
+    m_unseenErrors = 0;
+    m_unseenWarnings = 0;
+  }
+
+  reportShortcutContext();
   renderToolbar();
   renderLogEntries();
 
@@ -267,17 +264,48 @@ OutputLogUI::renderOutputLogUI()
 /*
  */
 void
-OutputLogUI::handleShortcuts()
+OutputLogUI::showProblems()
 {
-  const ImGuiIO& io = ImGui::GetIO();
-  if (!io.KeyCtrl || !ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) {
-    return;
+  m_isVisible = true;
+  m_unseenErrors = 0;
+  m_unseenWarnings = 0;
+  const uint32 problemBits = kErrorBits | getLevelBit(LogVerbosity::Warning);
+  if (m_levelMask != problemBits) {
+    m_levelMask = problemBits;
+    onFilterChanged();
+    saveFilters();
   }
-  if (ImGui::IsKeyPressed(ImGuiKey_F, false)) {
-    m_bFocusSearch = true;
-  }
-  else if (ImGui::IsKeyPressed(ImGuiKey_L, false) && !io.WantTextInput) {
-    clearLog();
+  m_needsScrollToBottom = true;
+  m_bFocusWindowRequested = true;
+}
+
+/*
+ */
+void
+OutputLogUI::focusSearch()
+{
+  m_bFocusSearch = true;
+}
+
+#if USING(CH_CONSOLE)
+/*
+ */
+void
+OutputLogUI::focusCommandLine()
+{
+  m_isVisible = true;
+  m_bFocusCommand = true;
+  m_bFocusWindowRequested = true;
+}
+#endif // USING(CH_CONSOLE)
+
+/*
+ */
+void
+OutputLogUI::reportShortcutContext()
+{
+  if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) {
+    EditorCommands::setContextActive(EditorCommandContext::OutputLog);
   }
 }
 
@@ -880,6 +908,12 @@ OutputLogUI::countEntry(const LogBufferEntry& entry, bool bAdded)
     if (level < LEVEL_COUNT) {
       ++m_levelCounts[level];
     }
+    if ((getLevelBit(entry.verbosity) & kErrorBits) != 0) {
+      ++m_unseenErrors;
+    }
+    else if (entry.verbosity == LogVerbosity::Warning) {
+      ++m_unseenWarnings;
+    }
     ++m_categoryCounts[entry.category];
     return;
   }
@@ -1005,6 +1039,8 @@ OutputLogUI::clearLog()
   m_oldestSequence = m_nextSequence;
   m_levelCounts = {};
   m_categoryCounts.clear();
+  m_unseenErrors = 0;
+  m_unseenWarnings = 0;
   m_rows.clear();
   m_groupRows.clear();
   m_selectedSequence = NO_SELECTION;

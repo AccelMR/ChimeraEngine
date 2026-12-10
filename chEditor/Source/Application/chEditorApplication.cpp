@@ -18,6 +18,7 @@
 #include "chEditorCamera.h"
 #include "chCoreComponentEditors.h"
 #include "chEditorScene.h"
+#include "chEditorVisibility.h"
 #include "chConsoleVariable.h"
 #include "chInputManager.h"
 #include "chDynamicLibManager.h"
@@ -53,6 +54,8 @@
 #include "chViewportTools.h"
 #include "chIdeDebugSettingsUI.h"
 #include "chImportDialog.h"
+#include "chCommandPaletteUI.h"
+#include "chKeyboardShortcutsUI.h"
 #include "chPackageDialog.h"
 #include "chProjectBrowserUI.h"
 #include "chProjectSettingsUI.h"
@@ -65,8 +68,11 @@
 #include "chStringUtils.h"
 
 #include "chContentAssetUI.h"
+#include "chEditorCommands.h"
+#include "chEditorNotifications.h"
 #include "chEditorSelection.h"
 #include "chMainMenuBarUI.h"
+#include "chStatusBarUI.h"
 #include "chOutputLogUI.h"
 #include "chSceneGraphUI.h"
 #include "chInspectorUI.h"
@@ -177,12 +183,14 @@ EditorApplication::destroyModules()
   // Its worker runs codec code and uses the codec manager.
   ImportDialog::shutDown();
   PackageDialog::shutDown();
+  EditorNotifications::shutDown();
   if (IGraphicsAPI::isStarted()) {
     IGraphicsAPI::instance().waitIdle();
   }
 
   m_onKeyPressedEvent.disconnect();
   m_onKeyReleasedEvent.disconnect();
+  EditorCommands::shutDown();
   m_updateInjection.disconnect();
   ScriptHotReload::shutDown();
   ShaderHotReload::shutDown();
@@ -213,6 +221,8 @@ EditorApplication::destroyModules()
   m_viewportTarget.reset();
   m_sceneRenderer.reset();
   EditorSelection::setSelectedGameObject(nullptr);
+  // A selected asset would otherwise keep its GPU data past the graphics API.
+  EditorSelection::setSelectedAsset(nullptr);
   EditorScene::shutDown();
 
   if (SceneManager::isStarted()) {
@@ -260,6 +270,8 @@ EditorApplication::update(const float deltaTime)
 {
   // First, so what finished loading is there for the UI and the scene this frame.
   AssetManager::instance().update();
+  // The panels say again which of them has the keyboard while the UI is built.
+  EditorCommands::beginFrame();
   // A minimized window draws nothing, so no UI frame is built for it either.
   m_bViewportDrawn = false;
   m_bViewportHovered = false;
@@ -389,6 +401,8 @@ EditorApplication::update(const float deltaTime)
     ViewportTools::addSelectionSkeletons(m_editorLines);
   }
 
+  EditorVisibility::update(updatedScene);
+  m_sceneRenderer->setHiddenObjects(EditorVisibility::getHiddenObjects());
   m_sceneRenderer->extract(updatedScene, getViewCamera(), UIHelpers::rendererColor,
                            &m_editorLines);
   AnimationPreviewUI::update(deltaTime);
@@ -572,76 +586,11 @@ EditorApplication::bindEvents()
   CH_ASSERT(InputManager::isStarted());
 
   InputManager& input = InputManager::instance();
-  m_onKeyPressedEvent = input.OnKeyPressed.connect([this](const KeyEvent& event) {
-    if (!event.hasControl()) {
-      handlePlayShortcut(event);
-      return;
-    }
-
-    const bool bShift = event.hasShift();
-    // The graph editor keeps its own document and undo steps.
-    if (AnimationGraphEditorUI::hasFocus() && !ImGui::GetIO().WantTextInput) {
-      if (event.key == InputKey::S) {
-        AnimationGraphEditorUI::save();
-        return;
-      }
-      if (event.key == InputKey::Z && !bShift) {
-        AnimationGraphEditorUI::undo();
-        return;
-      }
-      if (event.key == InputKey::Y || (event.key == InputKey::Z && bShift)) {
-        AnimationGraphEditorUI::redo();
-        return;
-      }
-    }
-    if (event.key == InputKey::S) {
-      if (bShift) {
-        EditorScene::requestSaveAs();
-      }
-      else {
-        EditorScene::requestSave();
-      }
-    }
-    else if (event.key == InputKey::N) {
-      EditorScene::requestNew();
-    }
-    // A text field being typed in has its own undo.
-    else if (!ImGui::GetIO().WantTextInput) {
-      if (event.key == InputKey::Z && !bShift) {
-        EditorScene::requestUndo();
-      }
-      else if (event.key == InputKey::Y || (event.key == InputKey::Z && bShift)) {
-        EditorScene::requestRedo();
-      }
-      else if (event.key == InputKey::D) {
-        EditorScene::requestDuplicate();
-      }
-      else if (event.key == InputKey::C) {
-        EditorScene::copySelection();
-      }
-      else if (event.key == InputKey::V) {
-        EditorScene::requestPaste();
-      }
-      else if (event.key == InputKey::A && EditorScene::getScene()) {
-        EditorSelection::selectAll(*EditorScene::getScene(),
-                                   EditorScene::getPrefabRoot().get());
-      }
-    }
-  });
-
-  m_onKeyReleasedEvent = input.OnKeyReleased.connect([](const KeyEvent& event) {
-    if (event.key != InputKey::F11) {
-      return;
-    }
-    UIHelpers::bRenderImGui = !UIHelpers::bRenderImGui;
-    if (UIHelpers::bRenderImGui) {
-      // ImGui got no events while hidden, so keys and buttons released meanwhile would
-      // still count as held.
-      ImGuiIO& io = ImGui::GetIO();
-      io.ClearInputKeys();
-      io.ClearInputMouse();
-    }
-  });
+  registerCommands();
+  m_onKeyPressedEvent = input.OnKeyPressed.connect(
+      [](const KeyEvent& event) { static_cast<void>(EditorCommands::handleKey(event)); });
+  m_onKeyReleasedEvent = input.OnKeyReleased.connect(
+      [](const KeyEvent& event) { static_cast<void>(EditorCommands::handleKey(event)); });
 }
 
 /*
@@ -670,8 +619,9 @@ EditorApplication::renderUI()
   UIHelpers::newFrame();
   m_viewportTools->beginFrame();
 
-  // The menu bar first, so the dockspace takes the space under it.
+  // The menu and status bars first, so the dockspace takes the space between them.
   m_mainMenuBar->renderMainMenuBar();
+  StatusBarUI::render(*m_outputLogUI);
   renderDockSpace();
   renderViewportPanel();
   m_contentAssetUI->renderContentAssetUI();
@@ -684,7 +634,12 @@ EditorApplication::renderUI()
   AssetInspectorUI::render();
   AnimationPreviewUI::render();
   AnimationGraphEditorUI::render();
+  if (AnimationGraphEditorUI::hasFocus()) {
+    EditorCommands::setContextActive(EditorCommandContext::GraphEditor);
+  }
   ProjectSettingsUI::render();
+  KeyboardShortcutsUI::render();
+  CommandPaletteUI::render();
   ProfilerUI::render(m_sceneRenderer->getLastFrameStats());
   ImportDialog::render();
   PackageDialog::render();
@@ -692,6 +647,8 @@ EditorApplication::renderUI()
   ScriptDefinitionsUI::render();
   ProjectBrowserUI::renderPopup();
   EditorScene::render(m_contentAssetUI->getCurrentFolderPath());
+  // Last, so the notifications stay over every panel.
+  EditorNotifications::render();
 
   ImGui::Render();
   // Opens, closes and resizes the windows outside the main one before they are drawn.
@@ -1122,48 +1079,6 @@ EditorApplication::movePilotedCamera(const Vector3& positionBefore,
                          Math::atan2(forward.y, forward.x).valueDegree(), 0.0f);
   EditorScene::recordChange(*m_pilotObject, "Pilot Camera");
   setWorldPlacement(*m_pilotObject, view.getPosition(), Quaternion(rotation));
-}
-
-/*
- * Plain keys without Ctrl, from the window's events, so they also work while F11 hides the
- * editor. Escape is left to popups and text fields that have it.
- */
-void
-EditorApplication::handlePlayShortcut(const KeyEvent& event)
-{
-  const bool bPlaying = EditorScene::isPlaying();
-  if (event.hasAlt() && event.key == InputKey::P) {
-    if (bPlaying) {
-      EditorScene::requestStop();
-    }
-    else {
-      EditorScene::requestPlay();
-    }
-    return;
-  }
-  if (!bPlaying) {
-    return;
-  }
-
-  switch (event.key) {
-  case InputKey::Escape:
-    if (!ImGui::GetIO().WantTextInput &&
-        !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)) {
-      EditorScene::requestStop();
-    }
-    break;
-  case InputKey::Pause:
-    EditorScene::setPaused(!EditorScene::isPaused());
-    break;
-  case InputKey::F10:
-    EditorScene::requestStep();
-    break;
-  case InputKey::F8:
-    EditorScene::setEjected(!EditorScene::isEjected());
-    break;
-  default:
-    break;
-  }
 }
 
 /*
