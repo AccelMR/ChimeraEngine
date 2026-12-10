@@ -19,29 +19,16 @@
 #include "chEditorSelection.h"
 #include "chEditorTheme.h"
 #include "chEnginePaths.h"
-#include "chKeyboardShortcutsUI.h"
 #include "chGraphicsSettings.h"
-#include "chIdeDebugSettingsUI.h"
 #include "chImportDialog.h"
 #include "chLinearColor.h"
 #include "chLogger.h"
-#include "chPackageDialog.h"
 #include "chPrefabAsset.h"
-#include "chProfilerUI.h"
-#include "chProjectBrowserUI.h"
-#include "chProjectSettingsUI.h"
-#include "chAnimationPreviewUI.h"
-#include "chAnimationGraphEditorUI.h"
-#include "chCameraPreviewUI.h"
-#include "chLevelsUI.h"
-#include "chAssetInspectorUI.h"
 #include "chRenderSettings.h"
 #include "chSceneAsset.h"
-#include "chStatusBarUI.h"
 #include "chStringUtils.h"
 #include "chUIHelpers.h"
 #include "chViewportGrid.h"
-#include "chViewportTools.h"
 
 #include "imgui.h"
 
@@ -80,6 +67,25 @@ editSetting(const ANSICHAR* label, ConsoleVariable<int32>& cvar, int32 min, int3
     cvar.set(value, ConsoleVariableSource::Console);
   }
   ImGui::SetItemTooltip("%s", cvar.getHelp().c_str());
+}
+
+/*
+ * Items of commands registered as idPrefix plus each name, shown with the plain name. Only
+ * runs while the menu is open.
+ */
+template <typename GetName>
+void
+renderChoiceItems(const ANSICHAR* idPrefix, const uint32 count, GetName getName)
+{
+  for (uint32 i = 0; i < count; ++i) {
+    const StringView name = getName(i);
+    const EditorCommand* command = EditorCommands::find(String(idPrefix) + String(name));
+    if (command
+        && ImGui::MenuItem(name.data(), command->shortcutLabel.c_str(),
+                           EditorCommands::isChecked(*command))) {
+      EditorCommands::execute(*command);
+    }
+  }
 }
 
 template<typename T>
@@ -328,29 +334,17 @@ MainMenuBarUI::renderMainMenuBar() {
 
   if (ImGui::BeginMenu("Render")) {
     if (ImGui::BeginMenu(ICON_FA_EYE "  View Mode")) {
-      const Optional<ViewMode> current =
-          RenderSettingsUtils::viewModeFromName(g_cvarViewMode.get());
-      for (uint32 i = 0; i < static_cast<uint32>(ViewMode::COUNT); ++i) {
-        const ViewMode mode = static_cast<ViewMode>(i);
-        const StringView name = RenderSettingsUtils::getName(mode);
-        if (ImGui::MenuItem(name.data(), nullptr, current == mode)) {
-          // Console wins over the command line and config files, as a choice made in the
-          // editor should.
-          g_cvarViewMode.set(String(name), ConsoleVariableSource::Console);
-        }
-      }
+      renderChoiceItems("Render.ViewMode.", static_cast<uint32>(ViewMode::COUNT),
+                        [](const uint32 i) {
+                          return RenderSettingsUtils::getName(static_cast<ViewMode>(i));
+                        });
       ImGui::EndMenu();
     }
     if (ImGui::BeginMenu(ICON_FA_ROUTE "  Render Path")) {
-      const Optional<RenderPathType> current =
-          RenderSettingsUtils::renderPathFromName(g_cvarRenderPath.get());
-      for (uint32 i = 0; i < static_cast<uint32>(RenderPathType::COUNT); ++i) {
-        const RenderPathType path = static_cast<RenderPathType>(i);
-        const StringView name = RenderSettingsUtils::getName(path);
-        if (ImGui::MenuItem(name.data(), nullptr, current == path)) {
-          g_cvarRenderPath.set(String(name), ConsoleVariableSource::Console);
-        }
-      }
+      renderChoiceItems("Render.Path.", static_cast<uint32>(RenderPathType::COUNT),
+                        [](const uint32 i) {
+                          return RenderSettingsUtils::getName(static_cast<RenderPathType>(i));
+                        });
       ImGui::EndMenu();
     }
     if (ImGui::BeginMenu(ICON_FA_MOON "  Shadows")) {
@@ -367,10 +361,7 @@ MainMenuBarUI::renderMainMenuBar() {
     }
     ImGui::Separator(); //--------------------------------------------------------------
 
-    bool bVSync = g_cvarVSync.get();
-    if (ImGui::MenuItem(ICON_FA_TV "  VSync", nullptr, &bVSync)) {
-      g_cvarVSync.set(bVSync, ConsoleVariableSource::Console);
-    }
+    EditorCommands::menuItem("Render.VSync");
     ImGui::SetItemTooltip("%s", g_cvarVSync.getHelp().c_str());
 
     // The scene renderer reads the color every frame.
@@ -383,70 +374,32 @@ MainMenuBarUI::renderMainMenuBar() {
   if (ImGui::BeginMenu("View")) {
     EditorTheme::renderSettings();
     ImGui::Separator(); //--------------------------------------------------------------
-    if (ImGui::MenuItem(ICON_FA_COLUMNS "  Reset Layout")) {
-      UIHelpers::bResetLayout = true;
-    }
+    EditorCommands::menuItem("Edit.CommandPalette");
+    EditorCommands::menuItem("View.ResetLayout");
     ImGui::SetItemTooltip("Docks every panel in its default place around the viewport");
-    if (ImGui::MenuItem(ICON_FA_GRIP_LINES "  Status Bar", nullptr,
-                        StatusBarUI::isVisible())) {
-      StatusBarUI::setVisible(!StatusBarUI::isVisible());
-    }
+    EditorCommands::menuItem("View.StatusBar");
     ImGui::SetItemTooltip("The bar along the bottom: scene, tasks, problems, frame rate and "
                           "notifications");
-    if (ImGui::MenuItem(ICON_FA_FILE_ALT "  Asset Inspector", nullptr,
-                        AssetInspectorUI::isWindowVisible())) {
-      AssetInspectorUI::setWindowVisible(!AssetInspectorUI::isWindowVisible());
-    }
-    if (ImGui::MenuItem(ICON_FA_RUNNING "  Animation Preview", nullptr,
-                        AnimationPreviewUI::isWindowVisible())) {
-      AnimationPreviewUI::setWindowVisible(!AnimationPreviewUI::isWindowVisible());
-    }
-    if (ImGui::MenuItem(ICON_FA_PROJECT_DIAGRAM "  Animation Graph Editor", nullptr,
-                        AnimationGraphEditorUI::isWindowVisible())) {
-      AnimationGraphEditorUI::setWindowVisible(!AnimationGraphEditorUI::isWindowVisible());
-    }
-    if (ImGui::MenuItem(ICON_FA_LAYER_GROUP "  Levels", nullptr,
-                        LevelsUI::isWindowVisible())) {
-      LevelsUI::setWindowVisible(!LevelsUI::isWindowVisible());
-    }
-    if (ImGui::MenuItem(ICON_FA_VIDEO "  Camera Preview", nullptr,
-                        CameraPreviewUI::isWindowVisible())) {
-      CameraPreviewUI::setWindowVisible(!CameraPreviewUI::isWindowVisible());
-    }
-    if (ImGui::MenuItem(ICON_FA_CHART_LINE "  Profiler", nullptr,
-                        ProfilerUI::isWindowVisible())) {
-      ProfilerUI::setWindowVisible(!ProfilerUI::isWindowVisible());
-    }
-    if (ImGui::MenuItem(ICON_FA_TACHOMETER_ALT "  Stats Overlay", nullptr,
-                        ProfilerUI::isOverlayVisible())) {
-      ProfilerUI::setOverlayVisible(!ProfilerUI::isOverlayVisible());
-    }
-    if (ImGui::MenuItem(ICON_FA_TACHOMETER_ALT "  FPS with F11", nullptr,
-                        ProfilerUI::isFullscreenFpsVisible())) {
-      ProfilerUI::setFullscreenFpsVisible(!ProfilerUI::isFullscreenFpsVisible());
-    }
+    EditorCommands::menuItem("View.AssetInspector");
+    EditorCommands::menuItem("View.AnimationPreview");
+    EditorCommands::menuItem("View.AnimationGraphEditor");
+    EditorCommands::menuItem("View.Levels");
+    EditorCommands::menuItem("View.CameraPreview");
+    EditorCommands::menuItem("View.Profiler");
+    EditorCommands::menuItem("View.StatsOverlay");
+    EditorCommands::menuItem("View.FullscreenFps");
     ImGui::SetItemTooltip("Shows the frames per second while F11 hides the editor");
     if (ImGui::BeginMenu(ICON_FA_TH "  Grid")) {
       ViewportGrid::renderSettings();
       ImGui::EndMenu();
     }
 #if USING(CH_DEBUG_DRAW)
-    if (ImGui::MenuItem(ICON_FA_VECTOR_SQUARE "  Selection Bounds", nullptr,
-                        ViewportTools::areBoundsVisible())) {
-      ViewportTools::setBoundsVisible(!ViewportTools::areBoundsVisible());
-    }
-    if (ImGui::MenuItem(ICON_FA_BONE "  Selection Skeleton", nullptr,
-                        ViewportTools::areSkeletonsVisible())) {
-      ViewportTools::setSkeletonsVisible(!ViewportTools::areSkeletonsVisible());
-    }
-    bool bDebugLines = g_cvarDebugLines.get();
-    if (ImGui::MenuItem(ICON_FA_DRAW_POLYGON "  Debug Lines", nullptr, &bDebugLines)) {
-      g_cvarDebugLines.set(bDebugLines, ConsoleVariableSource::Console);
-    }
+    EditorCommands::menuItem("View.SelectionBounds");
+    EditorCommands::menuItem("View.SelectionSkeleton");
+    EditorCommands::menuItem("View.DebugLines");
     ImGui::SetItemTooltip("%s", g_cvarDebugLines.getHelp().c_str());
 #endif // USING(CH_DEBUG_DRAW)
-    ImGui::MenuItem(ICON_FA_QUESTION_CIRCLE "  Show ImGui Demo Window", nullptr,
-                    &UIHelpers::bShowDemoWindow);
+    EditorCommands::menuItem("View.ImGuiDemo");
     ImGui::EndMenu();
   }
 
@@ -515,28 +468,16 @@ MainMenuBarUI::renderFileMenu()
                       !bEditingPrefab && !bPlaying)) {
     EditorScene::requestSaveAs();
   }
-  if (bEditingPrefab && ImGui::MenuItem(ICON_FA_ARROW_LEFT "  Back to Scene")) {
-    EditorScene::requestBackToScene();
+  if (bEditingPrefab) {
+    EditorCommands::menuItem("Scene.BackToScene");
   }
   ImGui::Separator();
-  // Both open the project browser, which lists the recent projects and makes new ones.
-  if (ImGui::MenuItem(ICON_FA_FOLDER_PLUS "  New Project...") ||
-      ImGui::MenuItem(ICON_FA_FOLDER_OPEN "  Open Project...")) {
-    ProjectBrowserUI::open();
-  }
-  if (ImGui::MenuItem(ICON_FA_BOX_OPEN "  Package Project...", nullptr, false,
-                      !bEditingPrefab && !PackageDialog::isPackaging())) {
-    PackageDialog::open();
-  }
-  if (ImGui::MenuItem(ICON_FA_BUG "  Generate IDE Debug Settings...", nullptr, false,
-                      EnginePaths::hasProject())) {
-    IdeDebugSettingsUI::open();
-  }
+  // The project browser lists the recent projects and makes new ones.
+  EditorCommands::menuItem("File.OpenProject");
+  EditorCommands::menuItem("File.Package");
+  EditorCommands::menuItem("File.IdeDebugSettings");
   ImGui::Separator();
-  if (ImGui::MenuItem(ICON_FA_SIGN_OUT_ALT "  Exit")) {
-    // The editor closes once the unsaved changes are saved or discarded.
-    CH_PARAMETER_UNUSED(EditorScene::requestQuit());
-  }
+  EditorCommands::menuItem("File.Exit");
   ImGui::EndMenu();
 }
 
@@ -627,12 +568,8 @@ MainMenuBarUI::renderEditMenu()
     UIHelpers::renderScriptEditorSettings();
     ImGui::EndMenu();
   }
-  if (ImGui::MenuItem(ICON_FA_COGS "  Project Settings...")) {
-    ProjectSettingsUI::setWindowVisible(true);
-  }
-  if (ImGui::MenuItem(ICON_FA_KEYBOARD "  Keyboard Shortcuts...")) {
-    KeyboardShortcutsUI::open();
-  }
+  EditorCommands::menuItem("Edit.ProjectSettings");
+  EditorCommands::menuItem("Edit.KeyboardShortcuts");
   ImGui::EndMenu();
 }
 

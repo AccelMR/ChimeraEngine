@@ -53,6 +53,7 @@
 #include "chViewportTools.h"
 #include "chIdeDebugSettingsUI.h"
 #include "chImportDialog.h"
+#include "chCommandPaletteUI.h"
 #include "chKeyboardShortcutsUI.h"
 #include "chPackageDialog.h"
 #include "chProjectBrowserUI.h"
@@ -268,7 +269,7 @@ EditorApplication::update(const float deltaTime)
   AssetManager::instance().update();
   // The panels say again which of them has the keyboard while the UI is built.
   EditorCommands::beginFrame();
-  // A minimized window draws nothing, so no UI frame is built for it either.
+    // A minimized window draws nothing, so no UI frame is built for it either.
   m_bViewportDrawn = false;
   m_bViewportHovered = false;
   m_bViewportFocused = false;
@@ -633,6 +634,7 @@ EditorApplication::renderUI()
   }
   ProjectSettingsUI::render();
   KeyboardShortcutsUI::render();
+  CommandPaletteUI::render();
   ProfilerUI::render(m_sceneRenderer->getLastFrameStats());
   ImportDialog::render();
   PackageDialog::render();

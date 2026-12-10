@@ -10,14 +10,30 @@
 
 #include "../../Content/Fonts/IconsFontAwsome5.h"
 #include "chAnimationGraphEditorUI.h"
+#include "chAnimationPreviewUI.h"
+#include "chAssetInspectorUI.h"
+#include "chCameraPreviewUI.h"
+#include "chCommandPaletteUI.h"
 #include "chContentAssetUI.h"
 #include "chEditorCommands.h"
 #include "chEditorScene.h"
 #include "chEditorSelection.h"
+#include "chEnginePaths.h"
+#include "chGraphicsSettings.h"
+#include "chIdeDebugSettingsUI.h"
 #include "chInputManager.h"
+#include "chKeyboardShortcutsUI.h"
+#include "chLevelsUI.h"
 #include "chOutputLogUI.h"
+#include "chPackageDialog.h"
+#include "chProfilerUI.h"
+#include "chProjectBrowserUI.h"
+#include "chProjectSettingsUI.h"
+#include "chRenderSettings.h"
 #include "chSceneGraphUI.h"
+#include "chStatusBarUI.h"
 #include "chUIHelpers.h"
+#include "chViewportGrid.h"
 #include "chViewportTools.h"
 #include "imgui.h"
 
@@ -76,6 +92,17 @@ toggleEditorUI()
     io.ClearInputKeys();
     io.ClearInputMouse();
   }
+}
+void
+addToggle(const ANSICHAR* id, const ANSICHAR* name, const ANSICHAR* icon,
+          Function<bool()> isOn, Function<void(bool)> setOn, const ANSICHAR* category = "View")
+{
+  EditorCommands::add({.id = id,
+                       .name = name,
+                       .icon = icon,
+                       .category = category,
+                       .execute = [isOn, setOn] { setOn(!isOn()); },
+                       .isChecked = isOn});
 }
 } // namespace
 
@@ -202,7 +229,8 @@ EditorApplication::registerCommands()
                        .category = "Play",
                        .shortcut = key(InputKey::Pause),
                        .flags = kPlaying,
-                       .execute = [] { EditorScene::setPaused(!EditorScene::isPaused()); }});
+                       .execute = [] { EditorScene::setPaused(!EditorScene::isPaused()); },
+                       .isChecked = [] { return EditorScene::isPaused(); }});
   EditorCommands::add({.id = "Play.Step",
                        .name = "Step One Frame",
                        .icon = ICON_FA_STEP_FORWARD,
@@ -216,7 +244,8 @@ EditorApplication::registerCommands()
                        .category = "Play",
                        .shortcut = key(InputKey::F8),
                        .flags = kPlaying,
-                       .execute = [] { EditorScene::setEjected(!EditorScene::isEjected()); }});
+                       .execute = [] { EditorScene::setEjected(!EditorScene::isEjected()); },
+                       .isChecked = [] { return EditorScene::isEjected(); }});
 
   // View
   EditorCommands::add({.id = "View.ToggleUI",
@@ -344,6 +373,134 @@ EditorApplication::registerCommands()
                        .secondShortcut = ctrlShift(InputKey::Z),
                        .contexts = kGraph,
                        .execute = [] { AnimationGraphEditorUI::redo(); }});
+
+  // Menu entries without a default shortcut: the palette finds them and the user can give
+  // them one.
+  EditorCommands::add({.id = "Scene.BackToScene",
+                       .name = "Back to Scene",
+                       .icon = ICON_FA_ARROW_LEFT,
+                       .category = "File",
+                       .execute = [] { EditorScene::requestBackToScene(); },
+                       .isEnabled = [] { return EditorScene::getPrefab() != nullptr; }});
+  EditorCommands::add({.id = "File.OpenProject",
+                       .name = "New or Open Project...",
+                       .icon = ICON_FA_FOLDER_OPEN,
+                       .category = "File",
+                       .execute = [] { ProjectBrowserUI::open(); }});
+  EditorCommands::add({.id = "File.Package",
+                       .name = "Package Project...",
+                       .icon = ICON_FA_BOX_OPEN,
+                       .category = "File",
+                       .execute = [] { PackageDialog::open(); },
+                       .isEnabled =
+                           [] {
+                             return EditorScene::getPrefab() == nullptr
+                                    && !PackageDialog::isPackaging();
+                           }});
+  EditorCommands::add({.id = "File.IdeDebugSettings",
+                       .name = "Generate IDE Debug Settings...",
+                       .icon = ICON_FA_BUG,
+                       .category = "File",
+                       .execute = [] { IdeDebugSettingsUI::open(); },
+                       .isEnabled = [] { return EnginePaths::hasProject(); }});
+  EditorCommands::add({.id = "File.Exit",
+                       .name = "Exit",
+                       .icon = ICON_FA_SIGN_OUT_ALT,
+                       .category = "File",
+                       // The editor closes once the unsaved changes are saved or discarded.
+                       .execute = [] { CH_PARAMETER_UNUSED(EditorScene::requestQuit()); }});
+  EditorCommands::add({.id = "Edit.ProjectSettings",
+                       .name = "Project Settings...",
+                       .icon = ICON_FA_COGS,
+                       .category = "Edit",
+                       .execute = [] { ProjectSettingsUI::setWindowVisible(true); }});
+  EditorCommands::add({.id = "Edit.KeyboardShortcuts",
+                       .name = "Keyboard Shortcuts...",
+                       .icon = ICON_FA_KEYBOARD,
+                       .category = "Edit",
+                       .execute = [] { KeyboardShortcutsUI::open(); }});
+  EditorCommands::add({.id = "Edit.CommandPalette",
+                       .name = "Command Palette...",
+                       .icon = ICON_FA_SEARCH,
+                       .category = "Edit",
+                       .shortcut = ctrl(InputKey::P),
+                       .flags = kTyping,
+                       .execute = [] { CommandPaletteUI::toggle(); }});
+
+  EditorCommands::add({.id = "View.ResetLayout",
+                       .name = "Reset Layout",
+                       .icon = ICON_FA_COLUMNS,
+                       .category = "View",
+                       .execute = [] { chUIHelpers::UIHelpers::bResetLayout = true; }});
+  addToggle("View.StatusBar", "Status Bar", ICON_FA_GRIP_LINES, StatusBarUI::isVisible,
+            StatusBarUI::setVisible);
+  addToggle("View.AssetInspector", "Asset Inspector", ICON_FA_FILE_ALT,
+            AssetInspectorUI::isWindowVisible, AssetInspectorUI::setWindowVisible);
+  addToggle("View.AnimationPreview", "Animation Preview", ICON_FA_RUNNING,
+            AnimationPreviewUI::isWindowVisible, AnimationPreviewUI::setWindowVisible);
+  addToggle("View.AnimationGraphEditor", "Animation Graph Editor", ICON_FA_PROJECT_DIAGRAM,
+            AnimationGraphEditorUI::isWindowVisible, AnimationGraphEditorUI::setWindowVisible);
+  addToggle("View.Levels", "Levels", ICON_FA_LAYER_GROUP, LevelsUI::isWindowVisible,
+            LevelsUI::setWindowVisible);
+  addToggle("View.CameraPreview", "Camera Preview", ICON_FA_VIDEO,
+            CameraPreviewUI::isWindowVisible, CameraPreviewUI::setWindowVisible);
+  addToggle("View.Profiler", "Profiler", ICON_FA_CHART_LINE, ProfilerUI::isWindowVisible,
+            ProfilerUI::setWindowVisible);
+  addToggle("View.StatsOverlay", "Stats Overlay", ICON_FA_TACHOMETER_ALT,
+            ProfilerUI::isOverlayVisible, ProfilerUI::setOverlayVisible);
+  addToggle("View.FullscreenFps", "FPS with F11", ICON_FA_TACHOMETER_ALT,
+            ProfilerUI::isFullscreenFpsVisible, ProfilerUI::setFullscreenFpsVisible);
+  addToggle("View.Grid", "Grid", ICON_FA_TH, ViewportGrid::isVisible,
+            ViewportGrid::setVisible);
+#if USING(CH_DEBUG_DRAW)
+  addToggle("View.SelectionBounds", "Selection Bounds", ICON_FA_VECTOR_SQUARE,
+            ViewportTools::areBoundsVisible, ViewportTools::setBoundsVisible);
+  addToggle("View.SelectionSkeleton", "Selection Skeleton", ICON_FA_BONE,
+            ViewportTools::areSkeletonsVisible, ViewportTools::setSkeletonsVisible);
+  addToggle(
+      "View.DebugLines", "Debug Lines", ICON_FA_DRAW_POLYGON,
+      [] { return g_cvarDebugLines.get(); },
+      [](const bool bOn) { g_cvarDebugLines.set(bOn, ConsoleVariableSource::Console); });
+#endif // USING(CH_DEBUG_DRAW)
+  addToggle(
+      "View.ImGuiDemo", "ImGui Demo Window", ICON_FA_QUESTION_CIRCLE,
+      [] { return chUIHelpers::UIHelpers::bShowDemoWindow; },
+      [](const bool bOn) { chUIHelpers::UIHelpers::bShowDemoWindow = bOn; });
+
+  // Render
+  for (uint32 i = 0; i < static_cast<uint32>(ViewMode::COUNT); ++i) {
+    const ViewMode mode = static_cast<ViewMode>(i);
+    const String name(RenderSettingsUtils::getName(mode));
+    EditorCommands::add(
+        {.id = "Render.ViewMode." + name,
+         .name = "View Mode: " + name,
+         .icon = ICON_FA_EYE,
+         .category = "Render",
+         // Console wins over the command line and config files, as a choice made in the
+         // editor should.
+         .execute = [name] { g_cvarViewMode.set(name, ConsoleVariableSource::Console); },
+         .isChecked =
+             [mode] {
+               return RenderSettingsUtils::viewModeFromName(g_cvarViewMode.get()) == mode;
+             }});
+  }
+  for (uint32 i = 0; i < static_cast<uint32>(RenderPathType::COUNT); ++i) {
+    const RenderPathType path = static_cast<RenderPathType>(i);
+    const String name(RenderSettingsUtils::getName(path));
+    EditorCommands::add(
+        {.id = "Render.Path." + name,
+         .name = "Render Path: " + name,
+         .icon = ICON_FA_ROUTE,
+         .category = "Render",
+         .execute = [name] { g_cvarRenderPath.set(name, ConsoleVariableSource::Console); },
+         .isChecked =
+             [path] {
+               return RenderSettingsUtils::renderPathFromName(g_cvarRenderPath.get()) == path;
+             }});
+  }
+  addToggle(
+      "Render.VSync", "VSync", ICON_FA_TV, [] { return g_cvarVSync.get(); },
+      [](const bool bOn) { g_cvarVSync.set(bOn, ConsoleVariableSource::Console); }, "Render");
 
   EditorCommands::loadUserShortcuts();
 }

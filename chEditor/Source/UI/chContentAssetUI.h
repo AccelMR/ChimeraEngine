@@ -50,6 +50,13 @@ class ContentAssetUI
   void
   renameSelected();
 
+  /**
+   * Opens what can be opened: scenes, prefabs in prefab mode, scripts in the program the
+   * system uses for .lua files; the rest goes to the Asset Inspector.
+   */
+  static void
+  openAsset(const SPtr<IAsset>& asset);
+
  private:
   void
   renderDeleteConfirmationPopup();
@@ -351,13 +358,6 @@ class ContentAssetUI
    */
   void
   onAssetCreated(const SPtr<IAsset>& asset);
-
-  /**
-   * Opens what can be opened: scenes, prefabs in prefab mode, scripts in the program the
-   * system uses for .lua files; the rest goes to the Asset Inspector.
-   */
-  void
-  openAsset(const SPtr<IAsset>& asset);
 
   /**
    * Empty while searching, because a search lists the assets of every subfolder.

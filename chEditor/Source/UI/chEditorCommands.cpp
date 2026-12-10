@@ -314,6 +314,14 @@ EditorCommands::isEnabled(const EditorCommand& command)
 /*
  */
 bool
+EditorCommands::isChecked(const EditorCommand& command)
+{
+  return command.desc.isChecked && command.desc.isChecked();
+}
+
+/*
+ */
+bool
 EditorCommands::execute(const EditorCommand& command)
 {
   if (!command.desc.execute || !isEnabled(command)) {
@@ -350,8 +358,8 @@ EditorCommands::menuItem(const StringView id, const bool bSelected)
     return false;
   }
   const bool bClicked =
-      ImGui::MenuItem(command->menuLabel.c_str(), command->shortcutLabel.c_str(), bSelected,
-                      isEnabled(*command));
+      ImGui::MenuItem(command->menuLabel.c_str(), command->shortcutLabel.c_str(),
+                      bSelected || isChecked(*command), isEnabled(*command));
   if (bClicked) {
     execute(*command);
   }

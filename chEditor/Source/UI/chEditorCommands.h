@@ -84,6 +84,8 @@ struct EditorCommandDesc {
   Function<void()> execute;
   // Null means always enabled.
   Function<bool()> isEnabled;
+  // Set for settings that are on or off; menus show a check and the palette "On".
+  Function<bool()> isChecked;
 };
 
 struct EditorCommand {
@@ -154,6 +156,9 @@ class EditorCommands
   /**
    * A menu item for the command with its icon, name and shortcut; runs it when clicked.
    */
+  NODISCARD static bool
+  isChecked(const EditorCommand& command);
+
   static bool
   menuItem(StringView id, bool bSelected = false);
 
