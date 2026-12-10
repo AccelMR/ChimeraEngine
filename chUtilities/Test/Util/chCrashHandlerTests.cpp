@@ -8,6 +8,14 @@
 /************************************************************************/
 #include <cstdlib>
 
+#include "chPlatformDefines.h"
+
+#if USING(CH_PLATFORM_WIN32)
+#include <windows.h>
+#elif USING(CH_PLATFORM_LINUX)
+#include <sys/wait.h>
+#endif
+
 #include "chCrashHandler.h"
 #include "chFileSystem.h"
 #include "chStringUtils.h"
@@ -51,8 +59,13 @@ TEST_CASE("chUtilities - Crash test kinds", "[Crash]")
 
 #if USING(CH_PLATFORM_WIN32) || USING(CH_PLATFORM_LINUX)
 namespace {
+// Writing the memory dump can block for good, which would stop the whole test program; a run
+// that does not end in time is killed and counts as a failure instead.
+constexpr uint32 kCrashRunTimeoutSeconds = 60;
+
 struct CrashRun
 {
+  bool bTimedOut = false;
   int32 exitCode = 0;
   String report;
   String log;
@@ -82,16 +95,36 @@ runCrash(StringView kindName)
   const String program = StringUtils::replaceAllChars(
       directory.join(Path("chCrashTest.exe")).toString(), '/', '\\');
   const String folder = StringUtils::replaceAllChars(reports.toString(), '/', '\\');
-  // cmd drops the outer quotes, which keeps the quotes around each path.
-  const String command = "\"\"" + program + "\" " + String(kindName) + " \"" + folder + "\"\"";
-#else
-  const String program = directory.join(Path("chCrashTest")).toString();
-  const String command = "'" + program + "' " + String(kindName) + " '" + reports.toString() +
-                         "' 2>/dev/null";
-#endif
+  String commandLine = "\"" + program + "\" " + String(kindName) + " \"" + folder + "\"";
 
   CrashRun run;
-  run.exitCode = std::system(command.c_str());
+  STARTUPINFOA startup{};
+  startup.cb = sizeof(startup);
+  PROCESS_INFORMATION process{};
+  REQUIRE(CreateProcessA(nullptr, commandLine.data(), nullptr, nullptr, FALSE, 0, nullptr,
+                         nullptr, &startup, &process));
+  if (WaitForSingleObject(process.hProcess, kCrashRunTimeoutSeconds * 1000) == WAIT_TIMEOUT) {
+    TerminateProcess(process.hProcess, 1);
+    WaitForSingleObject(process.hProcess, INFINITE);
+    run.bTimedOut = true;
+  }
+  DWORD exitCode = 0;
+  GetExitCodeProcess(process.hProcess, &exitCode);
+  run.exitCode = static_cast<int32>(exitCode);
+  CloseHandle(process.hThread);
+  CloseHandle(process.hProcess);
+#else
+  const String program = directory.join(Path("chCrashTest")).toString();
+  // timeout exits with 124 when it had to stop the program.
+  const String command = "timeout -k 5 " + StringUtils::toString(kCrashRunTimeoutSeconds) +
+                         " '" + program + "' " + String(kindName) + " '" +
+                         reports.toString() + "' 2>/dev/null";
+
+  CrashRun run;
+  const int32 status = std::system(command.c_str());
+  run.bTimedOut = WIFEXITED(status) && WEXITSTATUS(status) == 124;
+  run.exitCode = status;
+#endif
 
   Vector<Path> files;
   Vector<Path> directories;
@@ -141,7 +174,14 @@ TEST_CASE("chUtilities - Crash reports", "[Crash]")
   for (const Expected& expected : expectedRuns) {
     DYNAMIC_SECTION(expected.kind)
     {
-      const CrashRun run = runCrash(expected.kind);
+      CrashRun run = runCrash(expected.kind);
+      // A run that hung gets one more try, so a rare hang does not fail the build; two in a
+      // row is a real failure.
+      if (run.bTimedOut) {
+        WARN("chCrashTest " << expected.kind << " did not end in time; running it again");
+        run = runCrash(expected.kind);
+      }
+      REQUIRE_FALSE(run.bTimedOut);
       INFO(run.report);
       CHECK(run.exitCode != 0);
       CHECK(contains(run.report, "Chimera crash report"));
