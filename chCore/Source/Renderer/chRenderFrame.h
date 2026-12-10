@@ -188,7 +188,22 @@ class CH_CORE_EXPORT RenderFrame
   void
   gatherLights(const Frustum& frustum, Vector<const LightItem*>& outLights) const;
 
+#if USING(CH_EDITOR)
+  /**
+   * Objects whose items the next extracts leave out (null for none); the set must hold every
+   * hidden object, children included, and live until it is replaced.
+   */
+  FORCEINLINE void
+  setHiddenObjects(const UnorderedSet<const GameObject*>* hiddenObjects)
+  {
+    m_hiddenObjects = hiddenObjects;
+  }
+#endif // USING(CH_EDITOR)
+
  private:
+  NODISCARD bool
+  isHidden(const GameObject* owner) const;
+
   Camera m_camera;
   LinearColor m_clearColor = LinearColor::BLACK;
   Vector<RenderItem> m_items;
@@ -211,6 +226,9 @@ class CH_CORE_EXPORT RenderFrame
   Array<const DebugDraw*, 3> m_debugLineLists{&m_sceneLines,
                                                &m_fixedSceneLines,
                                                &m_extraLines};
+#if USING(CH_EDITOR)
+  const UnorderedSet<const GameObject*>* m_hiddenObjects = nullptr;
+#endif // USING(CH_EDITOR)
 };
 
 } // namespace chEngineSDK

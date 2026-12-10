@@ -9,6 +9,7 @@
 
 #include "chViewportTools.h"
 
+#include "chAlgorithm.h"
 #include "chBox.h"
 #include "chCamera.h"
 #include "chCameraComponent.h"
@@ -19,6 +20,7 @@
 #include "chEditorCamera.h"
 #include "chEditorScene.h"
 #include "chEditorSelection.h"
+#include "chEditorVisibility.h"
 #include "chEngineConfig.h"
 #include "chGameObject.h"
 #include "chLightItem.h"
@@ -46,6 +48,30 @@
 namespace chEngineSDK {
 
 namespace {
+// Hidden objects the ray may pass through before the click gives up.
+constexpr uint32 kMaxHiddenHits = 32;
+
+/*
+ * The nearest object the ray hits that is not hidden in the viewport: a hidden one is skipped
+ * by casting again from just past it.
+ */
+GameObject*
+pickVisible(const Scene& scene, Ray ray)
+{
+  constexpr float kStepPastHit = 0.001f;
+  for (uint32 i = 0; i < kMaxHiddenHits; ++i) {
+    SceneRayHit hit;
+    if (!scene.raycast(ray, hit)) {
+      return nullptr;
+    }
+    if (!EditorVisibility::isHidden(hit.gameObject)) {
+      return hit.gameObject;
+    }
+    ray.origin = ray.origin + ray.direction * (hit.distance + kStepPastHit);
+  }
+  return nullptr;
+}
+
 ConsoleVariable<bool> g_cvarShowBounds(
     "Editor.ShowBounds",
     false,
@@ -690,6 +716,9 @@ ViewportTools::renderCameras(const Scene& scene, const Camera& camera)
   ImDrawList& drawList = *ImGui::GetWindowDrawList();
   for (const CameraComponent* cameraComponent : scene.getCameras()) {
     GameObject* owner = cameraComponent->getOwner();
+    if (EditorVisibility::isHidden(owner)) {
+      continue;
+    }
     const bool bSelected = EditorSelection::isSelected(*owner);
     Camera view;
     cameraComponent->fillCamera(view, area.width, area.height);
@@ -763,6 +792,11 @@ ViewportTools::manipulateSelection(Scene& scene, const Camera& camera)
 
   // Gathered here, while the frustum is current, for the light icons and picking.
   scene.gatherLights(camera.getFrustum(), m_visibleLights);
+  if (EditorVisibility::getHiddenObjects()) {
+    Algorithm::removeAllIf(m_visibleLights, [](const LightItem* light) {
+      return EditorVisibility::isHidden(light->owner);
+    });
+  }
 
   GameObject* selected = EditorSelection::getSelectedGameObject().get();
   if (!selected || selected->getScene() != &scene) {
@@ -962,7 +996,8 @@ ViewportTools::handleClickSelection(Scene& scene, const Camera& camera)
   for (const CameraComponent* cameraComponent : scene.getCameras()) {
     ImVec2 icon;
     GameObject* owner = cameraComponent->getOwner();
-    if (!toScreen(camera, area, owner->getTransform().getWorldPosition(), icon)) {
+    if (EditorVisibility::isHidden(owner) ||
+        !toScreen(camera, area, owner->getTransform().getWorldPosition(), icon)) {
       continue;
     }
     const float dx = icon.x - mouse.x;
@@ -977,10 +1012,7 @@ ViewportTools::handleClickSelection(Scene& scene, const Camera& camera)
   if (!picked) {
     const Vector2 screenPoint((mouse.x - area.x) / area.width,
                               (mouse.y - area.y) / area.height);
-    SceneRayHit hit;
-    if (scene.raycast(camera.screenToWorldRay(screenPoint), hit)) {
-      picked = hit.gameObject;
-    }
+    picked = pickVisible(scene, camera.screenToWorldRay(screenPoint));
   }
   // The parts of an instance cannot be edited one by one, so a click picks the instance.
   if (picked) {
@@ -1047,7 +1079,8 @@ ViewportTools::addSelectionBounds(const Scene& scene, DebugDraw& outLines)
     return false;
   };
   for (const RenderItem& item : scene.getRenderItemSlots()) {
-    if (item.mesh == nullptr || !isInSelection(item.owner)) {
+    if (item.mesh == nullptr || !isInSelection(item.owner) ||
+        EditorVisibility::isHidden(item.owner)) {
       continue;
     }
     outLines.box(item.worldBounds.getBox(), LinearColor::YELLOW);

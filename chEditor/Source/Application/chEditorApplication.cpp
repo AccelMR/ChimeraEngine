@@ -18,6 +18,7 @@
 #include "chEditorCamera.h"
 #include "chCoreComponentEditors.h"
 #include "chEditorScene.h"
+#include "chEditorVisibility.h"
 #include "chConsoleVariable.h"
 #include "chInputManager.h"
 #include "chDynamicLibManager.h"
@@ -398,6 +399,8 @@ EditorApplication::update(const float deltaTime)
     ViewportTools::addSelectionSkeletons(m_editorLines);
   }
 
+  EditorVisibility::update(updatedScene);
+  m_sceneRenderer->setHiddenObjects(EditorVisibility::getHiddenObjects());
   m_sceneRenderer->extract(updatedScene, getViewCamera(), UIHelpers::rendererColor,
                            &m_editorLines);
   AnimationPreviewUI::update(deltaTime);

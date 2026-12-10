@@ -113,6 +113,17 @@ class CH_CORE_EXPORT SceneRenderer
     return m_frame;
   }
 
+#if USING(CH_EDITOR)
+  /**
+   * See RenderFrame::setHiddenObjects.
+   */
+  FORCEINLINE void
+  setHiddenObjects(const UnorderedSet<const GameObject*>* hiddenObjects)
+  {
+    m_frame.setHiddenObjects(hiddenObjects);
+  }
+#endif // USING(CH_EDITOR)
+
   /**
    * Forgets the last frame's graph and returns it empty.
    */

@@ -310,6 +310,17 @@ EditorApplication::registerCommands()
                        .shortcut = key(InputKey::F2),
                        .contexts = EditorCommandContext::SceneGraph,
                        .execute = [sceneGraph] { sceneGraph->renameSelected(); }});
+  // No default keys: they are for the command palette.
+  const Vector<SceneGraphCreateEntry>& createEntries = SceneGraphUI::getCreateEntries();
+  for (SIZE_T i = 0; i < createEntries.size(); ++i) {
+    const SceneGraphCreateEntry& entry = createEntries[i];
+    EditorCommands::add({.id = entry.id,
+                         .name = entry.commandName,
+                         .icon = entry.icon,
+                         .category = "Create",
+                         .execute = [sceneGraph, i] { sceneGraph->createObject(i, nullptr); },
+                         .isEnabled = [] { return EditorScene::getScene() != nullptr; }});
+  }
   ContentAssetUI* contentBrowser = m_contentAssetUI.get();
   EditorCommands::add({.id = "ContentBrowser.Rename",
                        .name = "Rename Asset or Folder",
