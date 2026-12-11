@@ -223,6 +223,9 @@ class ContentAssetUI
   renderAssetDisplayArea();
 
   void
+  renderEmptyState();
+
+  void
   rebuildVisibleAssets();
 
   NODISCARD bool
