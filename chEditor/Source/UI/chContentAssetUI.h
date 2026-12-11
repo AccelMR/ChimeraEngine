@@ -63,7 +63,90 @@ class ContentAssetUI
   static void
   revealAsset(const SPtr<IAsset>& asset);
 
+  /**
+   * The selected assets, or nothing while none is selected. Used by the shortcuts.
+   */
+  NODISCARD bool
+  hasSelectedAssets() const;
+
+  /**
+   * Asks to delete the selected assets; a popup lists them first.
+   */
+  void
+  deleteSelected();
+
+  /**
+   * Opens the active asset as a double click does.
+   */
+  void
+  openSelected();
+
+  /**
+   * Selects every asset the browser shows (the folder, or the search results).
+   */
+  void
+  selectAllVisible();
+
+  /**
+   * Copies each selected asset next to it with a new UUID and selects the copies.
+   */
+  void
+  duplicateSelected();
+
+  /**
+   * Puts the virtual path of each selected asset on the clipboard, one per line.
+   */
+  void
+  copySelectedPaths() const;
+
  private:
+  /**
+   * The assets an action from the asset's context menu applies to: the whole selection when
+   * the asset is part of it, else the asset alone.
+   */
+  NODISCARD Vector<SPtr<IAsset>>
+  getActionTargets(const SPtr<IAsset>& asset) const;
+
+  /**
+   * Keeps the assets that are not loaded (what uses a loaded one would keep pointing at it)
+   * and opens the popup that lists them.
+   */
+  void
+  requestDelete(const Vector<SPtr<IAsset>>& assets);
+
+  void
+  deleteAssets();
+
+  void
+  duplicateAssets(const Vector<SPtr<IAsset>>& assets);
+
+  void
+  copyPaths(const Vector<SPtr<IAsset>>& assets) const;
+
+  /**
+   * The assets whose saved references name this one; found again only when the asset
+   * changes, while its menu is open.
+   */
+  NODISCARD const Vector<SPtr<IAsset>>&
+  findReferencers(const SPtr<IAsset>& asset);
+
+  void
+  renderReferencedByMenu(const SPtr<IAsset>& asset);
+
+  /**
+   * The arrow keys move the active asset through what is shown: in the grid by tiles and
+   * rows, in the list by rows. Shift selects the range from the anchor.
+   */
+  void
+  handleArrowKeys();
+
+  /**
+   * Imports the files dropped from the system this frame into the folder shown; a dropped
+   * folder brings every file inside that an importer reads.
+   */
+  void
+  importDroppedFiles();
+
   void
   renderDeleteConfirmationPopup();
 
@@ -399,8 +482,21 @@ class ContentAssetUI
   Vector<uint32> m_visibleAssets;
   bool m_needsFilterUpdate = true;
 
-  SPtr<IAsset> m_assetToDelete;
-  bool m_showDeleteConfirmation = false;
+  Vector<SPtr<IAsset>> m_assetsToDelete;
+  // Loaded assets left out of the deletion, and other assets that reference what goes.
+  uint32 m_deleteSkippedCount = 0;
+  uint32 m_deleteReferencerCount = 0;
+  bool m_bOpenDeleteConfirmation = false;
+
+  SPtr<IAsset> m_referencedAsset;
+  Vector<SPtr<IAsset>> m_referencers;
+
+  // Columns of the grid drawn last frame; 1 in the list.
+  int32 m_gridColumns = 1;
+  bool m_bAreaFocused = false;
+  // Position in m_visibleAssets to scroll to once it is drawn, or -1.
+  int32 m_scrollToVisible = -1;
+  Vector<Path> m_droppedFiles;
 
   Path m_folderToDelete;
   uint32 m_folderToDeleteAssets = 0;
@@ -440,5 +536,6 @@ class ContentAssetUI
 
   HEvent m_onAssetImported;
   HEvent m_onSceneCreated;
+  HEvent m_onFileDropped;
 };
 } // namespace chEngineSDK

@@ -181,6 +181,22 @@ class CH_CORE_EXPORT AssetManager : public Module<AssetManager>
    */
   bool
   removeFolder(const Path& folder);
+
+  /**
+   * Copies the asset into its own folder under a free name with a new UUID, and registers
+   * the copy. The copy is not imported, so it forgets the source file. Null on failure.
+   */
+  SPtr<IAsset>
+  duplicateAsset(const SPtr<IAsset>& asset);
+
+  /**
+   * Moves the file of imported, an asset an import just made, over the file of target, which
+   * keeps its UUID, name and folder, then forgets imported. Refused while target is loaded,
+   * because what uses it would keep its old data. Gives the object that now stands for
+   * target (the old one is dropped), or null on failure.
+   */
+  SPtr<IAsset>
+  replaceWithImported(const SPtr<IAsset>& target, const SPtr<IAsset>& imported);
 #endif // Editor-specific functionality
 
   /*

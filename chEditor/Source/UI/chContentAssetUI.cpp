@@ -11,6 +11,7 @@
 
 #include <bit>
 #include <cstring>
+#include <cstdio>
 #include <ctime>
 
 #if USING(CH_CODECS)
@@ -37,9 +38,11 @@
 #include "chStringUtils.h"
 #include "chImportDialog.h"
 #include "chEditorScene.h"
+#include "chEditorNotifications.h"
 #include "chEditorSelection.h"
 #include "chEngineConfig.h"
 #include "chEnginePaths.h"
+#include "chEventDispatcherManager.h"
 #include "chFileSystem.h"
 #include "chMath.h"
 #include "chProjectPackager.h"
@@ -396,6 +399,9 @@ ContentAssetUI::ContentAssetUI()
       ImportDialog::onAssetImported([this](const SPtr<IAsset>&) { refreshAssets(); });
   m_onSceneCreated =
       EditorScene::onAssetCreated([this](const SPtr<IAsset>&) { refreshAssets(); });
+  // Kept until the browser draws, which knows the folder it shows.
+  m_onFileDropped = EventDispatcherManager::instance().OnFileDropped.connect(
+      [this](const Path& file, float, float) { m_droppedFiles.push_back(file); });
 }
 
 /*
@@ -423,7 +429,8 @@ ContentAssetUI::renderContentAssetUI()
   syncAssetSelection();
 
   const SPtr<IAsset> assetToReveal = g_assetToReveal.lock();
-  if (assetToReveal) {
+  // Dropped files land in the folder shown, so the browser comes forward to show where.
+  if (assetToReveal || !m_droppedFiles.empty()) {
     ImGui::SetNextWindowFocus();
   }
   if (!ImGui::Begin(ICON_FA_FOLDER_OPEN "  Content Browser###ContentBrowser",
@@ -441,6 +448,7 @@ ContentAssetUI::renderContentAssetUI()
     selectOnlyAsset(assetToReveal);
   }
 
+  importDroppedFiles();
   reportShortcutContext();
   handleNavigationShortcuts();
   renderToolbar();
@@ -451,6 +459,7 @@ ContentAssetUI::renderContentAssetUI()
   renderFolderTree();
   ImGui::SameLine();
   renderAssetDisplayArea();
+  handleArrowKeys();
 
   if (m_requestedFolder != INVALID_FOLDER) {
     m_currentFolder = m_requestedFolder;
@@ -823,9 +832,13 @@ ContentAssetUI::renderAssetDisplayArea()
   ImGui::BeginGroup();
   // With Ctrl held the wheel zooms the tiles instead of scrolling them.
   const bool bZoom = !g_cvarListView.get() && ImGui::GetIO().KeyCtrl;
+  // The arrow keys move the selection here (handleArrowKeys), not ImGui's focus.
   ImGui::BeginChild("AssetArea", ImVec2(0.0f, -ImGui::GetTextLineHeightWithSpacing()),
                     ImGuiChildFlags_None,
-                    bZoom ? ImGuiWindowFlags_NoScrollWithMouse : ImGuiWindowFlags_None);
+                    ImGuiWindowFlags_NoNavInputs |
+                        (bZoom ? ImGuiWindowFlags_NoScrollWithMouse : ImGuiWindowFlags_None));
+  m_bAreaFocused = ImGui::IsWindowFocused();
+  m_gridColumns = 1;
   if (bZoom) {
     handleTileZoom();
   }
@@ -983,6 +996,7 @@ ContentAssetUI::renderGridView()
   if (columns < 1) {
     columns = 1;
   }
+  m_gridColumns = columns;
 
   // Subfolders come first. The clipper works on rows of the grid, which all have the same
   // height.
@@ -996,6 +1010,9 @@ ContentAssetUI::renderGridView()
   if (const int32 renameItem = findRenameFocusItem(); renameItem >= 0) {
     clipper.IncludeItemByIndex(renameItem / columns);
   }
+  if (m_scrollToVisible >= 0) {
+    clipper.IncludeItemByIndex((folderCount + m_scrollToVisible) / columns);
+  }
   while (clipper.Step()) {
     for (int32 row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
       const int32 first = row * columns;
@@ -1006,6 +1023,12 @@ ContentAssetUI::renderGridView()
         }
         else {
           renderGridAssetItem(m_assets[m_visibleAssets[i - folderCount]], i - first);
+          if (i - folderCount == m_scrollToVisible) {
+            if (!ImGui::IsItemVisible()) {
+              ImGui::SetScrollHereY();
+            }
+            m_scrollToVisible = -1;
+          }
         }
       }
     }
@@ -1045,6 +1068,9 @@ ContentAssetUI::renderListView()
   if (const int32 renameItem = findRenameFocusItem(); renameItem >= 0) {
     clipper.IncludeItemByIndex(renameItem);
   }
+  if (m_scrollToVisible >= 0) {
+    clipper.IncludeItemByIndex(folderCount + m_scrollToVisible);
+  }
   while (clipper.Step()) {
     for (int32 i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
       if (i < folderCount) {
@@ -1052,6 +1078,12 @@ ContentAssetUI::renderListView()
       }
       else {
         renderListAssetItem(m_assets[m_visibleAssets[i - folderCount]]);
+        if (i - folderCount == m_scrollToVisible) {
+          if (!ImGui::IsItemVisible()) {
+            ImGui::SetScrollHereY();
+          }
+          m_scrollToVisible = -1;
+        }
       }
     }
   }
@@ -1308,61 +1340,62 @@ ContentAssetUI::renderAssetTooltip(const SPtr<IAsset>& asset)
 }
 
 /*
+ * Lists what goes and warns about the assets that reference it, which are left pointing at a
+ * missing asset (a material without its texture).
  */
 void
 ContentAssetUI::renderDeleteConfirmationPopup()
 {
-  if (!m_showDeleteConfirmation || !m_assetToDelete) {
-    m_showDeleteConfirmation = false;
+  constexpr const ANSICHAR* kPopupName = "Delete Assets?###DeleteAssets";
+  if (m_bOpenDeleteConfirmation) {
+    ImGui::OpenPopup(kPopupName);
+    m_bOpenDeleteConfirmation = false;
+  }
+  ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing,
+                          ImVec2(0.5f, 0.5f));
+  if (!ImGui::BeginPopupModal(kPopupName, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
     return;
   }
-  ImGui::OpenPopup("Delete Asset?");
 
-  if (ImGui::BeginPopupModal("Delete Asset?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-    if (m_assetToDelete) {
-      ImGui::Text("Are you sure you want to delete this asset?");
-      ImGui::Separator();
-      ImGui::Text("Name: %s", m_assetToDelete->getName());
-      ImGui::Text("Type: %s", m_assetToDelete->getTypeName());
-      ImGui::Separator();
-      ImGui::Text("This action cannot be undone!");
-
-      if (ImGui::Button("Delete", ImVec2(120, 0))) {
-        const Path assetFile = m_assetToDelete->getFilePath();
-        const bool bRemovedCorrectly = FileSystem::removeFile(assetFile);
-
-        if (bRemovedCorrectly) {
-          AssetInspectorUI::close(*m_assetToDelete);
-          SpriteAtlasEditorUI::close(*m_assetToDelete);
-          AnimationPreviewUI::close(*m_assetToDelete);
-          AnimationGraphEditorUI::close(*m_assetToDelete);
-          if (EditorSelection::getSelectedAsset() == m_assetToDelete) {
-            EditorSelection::setSelectedAsset(nullptr);
-          }
-          AssetThumbnails::forget(*m_assetToDelete);
-          AssetManager::instance().removeAsset(m_assetToDelete->getUUID());
-          refreshAssets();
-          CH_LOG_DEBUG(ContentAssetUILog, "Deleted asset: {0}", m_assetToDelete->getName());
-        }
-        else {
-          CH_LOG_ERROR(ContentAssetUILog, "Failed to delete asset file: {0}",
-                       m_assetToDelete->getName());
-        }
-
-        m_assetToDelete = nullptr;
-        ImGui::CloseCurrentPopup();
-      }
-
-      ImGui::SameLine();
-
-      if (ImGui::Button("Cancel", ImVec2(120, 0))) {
-        m_assetToDelete = nullptr;
-        ImGui::CloseCurrentPopup();
-      }
-    }
-
-    ImGui::EndPopup();
+  constexpr SIZE_T kMaxListed = 8;
+  if (m_assetsToDelete.size() == 1) {
+    const StringView typeLabel = getTypeLabel(*m_assetsToDelete[0]);
+    ImGui::Text("Delete %s (%.*s)?", m_assetsToDelete[0]->getName(),
+                static_cast<int32>(typeLabel.size()), typeLabel.data());
   }
+  else {
+    ImGui::Text("Delete %u assets?", static_cast<uint32>(m_assetsToDelete.size()));
+    for (SIZE_T i = 0; i < m_assetsToDelete.size() && i < kMaxListed; ++i) {
+      ImGui::BulletText("%s", m_assetsToDelete[i]->getName());
+    }
+    if (m_assetsToDelete.size() > kMaxListed) {
+      ImGui::TextDisabled("and %u more",
+                          static_cast<uint32>(m_assetsToDelete.size() - kMaxListed));
+    }
+  }
+  if (m_deleteSkippedCount > 0) {
+    ImGui::TextDisabled("%u selected assets are in use and stay.", m_deleteSkippedCount);
+  }
+  if (m_deleteReferencerCount > 0) {
+    ImGui::TextColored(ImVec4(0.95f, 0.75f, 0.35f, 1.0f),
+                       "%u other assets reference them and will miss them.",
+                       m_deleteReferencerCount);
+  }
+  ImGui::TextDisabled("This cannot be undone.");
+  ImGui::Separator();
+
+  const float buttonWidth = ImGui::GetFontSize() * 7.0f;
+  if (ImGui::Button("Delete", ImVec2(buttonWidth, 0.0f))) {
+    deleteAssets();
+    ImGui::CloseCurrentPopup();
+  }
+  ImGui::SameLine();
+  if (ImGui::Button("Cancel", ImVec2(buttonWidth, 0.0f)) ||
+      ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+    m_assetsToDelete.clear();
+    ImGui::CloseCurrentPopup();
+  }
+  ImGui::EndPopup();
 }
 
 /*
@@ -1436,13 +1469,61 @@ ContentAssetUI::renderAssetContextMenu(const SPtr<IAsset>& asset)
     ImGui::CloseCurrentPopup();
   }
 
+  const Vector<SPtr<IAsset>> targets = getActionTargets(asset);
+  const bool bSeveral = targets.size() > 1;
+  if (ImGui::MenuItem(ICON_FA_CLONE "  Duplicate",
+                      EditorCommands::getShortcutLabel("ContentBrowser.Duplicate"))) {
+    duplicateAssets(targets);
+  }
+  if (bSeveral) {
+    ImGui::SetItemTooltip("Duplicates the %u selected assets.",
+                          static_cast<uint32>(targets.size()));
+  }
+
+  const ANSICHAR* reimportReason = nullptr;
+  const bool bCanReimport = ImportDialog::canReimport(*asset, reimportReason);
+  if (ImGui::MenuItem(ICON_FA_FILE_IMPORT "  Reimport", nullptr, false, bCanReimport)) {
+    for (const SPtr<IAsset>& target : targets) {
+      const ANSICHAR* reason = nullptr;
+      if (ImportDialog::canReimport(*target, reason)) {
+        ImportDialog::reimport(target);
+      }
+    }
+  }
+  if (reimportReason) {
+    ImGui::SetItemTooltip("%s", reimportReason);
+  }
+  else {
+    ImGui::SetItemTooltip("Imports %s again with its options, keeping the asset.",
+                          asset->getEditorData().sourceFile.getFileName().c_str());
+  }
+
+  ImGui::Separator();
+  if (ImGui::MenuItem(ICON_FA_COPY "  Copy Path",
+                      EditorCommands::getShortcutLabel("ContentBrowser.CopyPath"))) {
+    copyPaths(targets);
+  }
+  if (ImGui::MenuItem(ICON_FA_EXTERNAL_LINK_ALT "  Show in Explorer")) {
+    UIHelpers::openFileInSystem(Path(asset->getAssetPath()));
+  }
+  renderReferencedByMenu(asset);
+
   ImGui::Separator();
 
-  if (ImGui::MenuItem(ICON_FA_TRASH_ALT "  Delete", nullptr, false, asset->isUnloaded())) {
-    m_assetToDelete = asset;
-    m_showDeleteConfirmation = true;
-
-    ImGui::CloseCurrentPopup();
+  bool bAnyUnloaded = false;
+  for (const SPtr<IAsset>& target : targets) {
+    bAnyUnloaded = bAnyUnloaded || target->isUnloaded();
+  }
+  if (ImGui::MenuItem(ICON_FA_TRASH_ALT "  Delete",
+                      EditorCommands::getShortcutLabel("ContentBrowser.Delete"), false,
+                      bAnyUnloaded)) {
+    requestDelete(targets);
+  }
+  if (!bAnyUnloaded) {
+    ImGui::SetItemTooltip("It is in use: close the scene or editor that shows it first.");
+  }
+  else if (bSeveral) {
+    ImGui::SetItemTooltip("Deletes the %u selected assets.", static_cast<uint32>(targets.size()));
   }
 }
 
@@ -2832,4 +2913,343 @@ ContentAssetUI::renderCreateMenuItems()
     }
   }
 }
+/*
+ */
+bool
+ContentAssetUI::hasSelectedAssets() const
+{
+  return !m_selectedAssets.empty();
+}
+
+/*
+ */
+void
+ContentAssetUI::deleteSelected()
+{
+  requestDelete(m_selectedAssets);
+}
+
+/*
+ */
+void
+ContentAssetUI::openSelected()
+{
+  if (const SPtr<IAsset>& active = EditorSelection::getSelectedAsset()) {
+    openAsset(active);
+  }
+}
+
+/*
+ */
+void
+ContentAssetUI::selectAllVisible()
+{
+  if (m_visibleAssets.empty()) {
+    return;
+  }
+  m_selectedAssets.clear();
+  m_selectedAssets.reserve(m_visibleAssets.size());
+  for (const uint32 index : m_visibleAssets) {
+    m_selectedAssets.push_back(m_assets[index]);
+  }
+  m_selectedFolder = INVALID_FOLDER;
+  m_selectionAnchor = m_selectedAssets.front();
+  EditorSelection::setSelectedAsset(m_selectedAssets.back());
+}
+
+/*
+ */
+void
+ContentAssetUI::duplicateSelected()
+{
+  duplicateAssets(m_selectedAssets);
+}
+
+/*
+ */
+void
+ContentAssetUI::copySelectedPaths() const
+{
+  copyPaths(m_selectedAssets);
+}
+
+/*
+ */
+Vector<SPtr<IAsset>>
+ContentAssetUI::getActionTargets(const SPtr<IAsset>& asset) const
+{
+  if (m_selectedAssets.size() > 1 && isAssetSelected(asset)) {
+    return m_selectedAssets;
+  }
+  return {asset};
+}
+
+/*
+ */
+void
+ContentAssetUI::requestDelete(const Vector<SPtr<IAsset>>& assets)
+{
+  m_assetsToDelete.clear();
+  m_deleteSkippedCount = 0;
+  for (const SPtr<IAsset>& asset : assets) {
+    if (asset->isUnloaded()) {
+      m_assetsToDelete.push_back(asset);
+    }
+    else {
+      ++m_deleteSkippedCount;
+    }
+  }
+  if (m_assetsToDelete.empty()) {
+    EditorNotifications::notify(NotificationLevel::Warning, "Nothing deleted",
+                                "The selected assets are in use. Close the scene or editor "
+                                "that shows them first.");
+    return;
+  }
+
+  // Saved references are known without loading anything, so this only walks the list.
+  m_deleteReferencerCount = 0;
+  for (const SPtr<IAsset>& other : m_assets) {
+    if (Algorithm::contains(m_assetsToDelete, other)) {
+      continue;
+    }
+    for (const UUID& reference : other->getReferencedAssets()) {
+      if (Algorithm::containsIf(m_assetsToDelete, [&reference](const SPtr<IAsset>& asset) {
+            return asset->getUUID() == reference;
+          })) {
+        ++m_deleteReferencerCount;
+        break;
+      }
+    }
+  }
+  m_bOpenDeleteConfirmation = true;
+}
+
+/*
+ */
+void
+ContentAssetUI::deleteAssets()
+{
+  uint32 deleted = 0;
+  for (const SPtr<IAsset>& asset : m_assetsToDelete) {
+    if (!FileSystem::removeFile(asset->getFilePath())) {
+      CH_LOG_ERROR(ContentAssetUILog, "Failed to delete asset file: {0}", asset->getFilePath());
+      continue;
+    }
+    AssetInspectorUI::close(*asset);
+    SpriteAtlasEditorUI::close(*asset);
+    AnimationPreviewUI::close(*asset);
+    AnimationGraphEditorUI::close(*asset);
+    if (EditorSelection::getSelectedAsset() == asset) {
+      EditorSelection::setSelectedAsset(nullptr);
+    }
+    AssetThumbnails::forget(*asset);
+    static_cast<void>(AssetManager::instance().removeAsset(asset->getUUID()));
+    CH_LOG_DEBUG(ContentAssetUILog, "Deleted asset: {0}", asset->getName());
+    ++deleted;
+  }
+  if (deleted < m_assetsToDelete.size()) {
+    EditorNotifications::notify(NotificationLevel::Error, "Some assets were not deleted",
+                                "See the Output Log for the reason.");
+  }
+  else if (deleted > 1) {
+    ANSICHAR text[StringUtils::MAX_INTEGER_CHARS];
+    EditorNotifications::notifyBrief(NotificationLevel::Success, "Deleted assets",
+                                     StringUtils::toChars(text, deleted));
+  }
+  m_assetsToDelete.clear();
+  refreshAssets();
+}
+
+/*
+ */
+void
+ContentAssetUI::duplicateAssets(const Vector<SPtr<IAsset>>& assets)
+{
+  Vector<SPtr<IAsset>> copies;
+  AssetManager& assetManager = AssetManager::instance();
+  for (const SPtr<IAsset>& asset : assets) {
+    if (const SPtr<IAsset> copy = assetManager.duplicateAsset(asset)) {
+      copies.push_back(copy);
+    }
+  }
+  if (copies.size() < assets.size()) {
+    EditorNotifications::notify(NotificationLevel::Error, "Some assets were not duplicated",
+                                "See the Output Log for the reason.");
+  }
+  if (copies.empty()) {
+    return;
+  }
+  refreshAssets();
+  m_selectedAssets = copies;
+  m_selectionAnchor = copies.front();
+  m_selectedFolder = INVALID_FOLDER;
+  EditorSelection::setSelectedAsset(copies.back());
+  // One copy is renamed at once, as a new asset is.
+  if (copies.size() == 1 && passesFolderFilter(copies[0])) {
+    startInlineRename(copies[0]);
+  }
+}
+
+/*
+ */
+void
+ContentAssetUI::copyPaths(const Vector<SPtr<IAsset>>& assets) const
+{
+  String text;
+  for (const SPtr<IAsset>& asset : assets) {
+    if (!text.empty()) {
+      text += '\n';
+    }
+    text += asset->getAssetPath();
+    text += '/';
+    text += asset->getName();
+  }
+  ImGui::SetClipboardText(text.c_str());
+}
+
+/*
+ */
+const Vector<SPtr<IAsset>>&
+ContentAssetUI::findReferencers(const SPtr<IAsset>& asset)
+{
+  if (m_referencedAsset == asset) {
+    return m_referencers;
+  }
+  m_referencedAsset = asset;
+  m_referencers.clear();
+  for (const SPtr<IAsset>& other : m_assets) {
+    if (Algorithm::contains(other->getReferencedAssets(), asset->getUUID())) {
+      m_referencers.push_back(other);
+    }
+  }
+  Algorithm::sort(m_referencers, [](const SPtr<IAsset>& a, const SPtr<IAsset>& b) {
+    return StringUtils::compareIgnoreCase(a->getName(), b->getName()) < 0;
+  });
+  return m_referencers;
+}
+
+/*
+ * Only saved references: scripts and settings that name an asset by its path are not seen.
+ */
+void
+ContentAssetUI::renderReferencedByMenu(const SPtr<IAsset>& asset)
+{
+  const Vector<SPtr<IAsset>>& referencers = findReferencers(asset);
+  ANSICHAR label[64];
+  std::snprintf(label, sizeof(label), ICON_FA_SITEMAP "  Referenced By (%u)",
+                static_cast<uint32>(referencers.size()));
+  if (!ImGui::BeginMenu(label, !referencers.empty())) {
+    ImGui::SetItemTooltip("Assets that use this one. Scripts and settings that name it by its "
+                          "path are not listed.");
+    return;
+  }
+  for (const SPtr<IAsset>& referencer : referencers) {
+    ImGui::PushID(referencer.get());
+    const AssetIcon icon = UIHelpers::getIconFromAssetType(referencer);
+    ANSICHAR itemLabel[300];
+    std::snprintf(itemLabel, sizeof(itemLabel), "%s  %s", icon.icon, referencer->getName());
+    if (ImGui::MenuItem(itemLabel)) {
+      revealAsset(referencer);
+    }
+    ImGui::SetItemTooltip("%s/%s", referencer->getAssetPath(), referencer->getName());
+    ImGui::PopID();
+  }
+  ImGui::EndMenu();
+}
+
+/*
+ */
+void
+ContentAssetUI::handleArrowKeys()
+{
+  if (!m_bAreaFocused || m_isRenaming || ImGui::GetIO().WantTextInput ||
+      m_visibleAssets.empty()) {
+    return;
+  }
+  int32 step = 0;
+  if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow)) {
+    step = -1;
+  }
+  else if (ImGui::IsKeyPressed(ImGuiKey_RightArrow)) {
+    step = 1;
+  }
+  else if (ImGui::IsKeyPressed(ImGuiKey_UpArrow)) {
+    step = -m_gridColumns;
+  }
+  else if (ImGui::IsKeyPressed(ImGuiKey_DownArrow)) {
+    step = m_gridColumns;
+  }
+  if (step == 0) {
+    return;
+  }
+
+  const int32 count = static_cast<int32>(m_visibleAssets.size());
+  int32 current = -1;
+  const SPtr<IAsset>& active = EditorSelection::getSelectedAsset();
+  for (int32 i = 0; i < count && active; ++i) {
+    if (m_assets[m_visibleAssets[i]] == active) {
+      current = i;
+      break;
+    }
+  }
+  // Nothing shown is selected yet: the keys start at the first or the last asset.
+  const int32 target = current < 0 ? (step > 0 ? 0 : count - 1)
+                                   : Math::clamp(current + step, 0, count - 1);
+  const SPtr<IAsset>& asset = m_assets[m_visibleAssets[target]];
+  m_scrollToVisible = target;
+
+  if (!ImGui::GetIO().KeyShift || !m_selectionAnchor) {
+    selectOnlyAsset(asset);
+    return;
+  }
+  int32 anchor = target;
+  for (int32 i = 0; i < count; ++i) {
+    if (m_assets[m_visibleAssets[i]] == m_selectionAnchor) {
+      anchor = i;
+      break;
+    }
+  }
+  m_selectedAssets.clear();
+  for (int32 i = Math::min(anchor, target); i <= Math::max(anchor, target); ++i) {
+    if (i != target) {
+      m_selectedAssets.push_back(m_assets[m_visibleAssets[i]]);
+    }
+  }
+  m_selectedAssets.push_back(asset);
+  m_selectedFolder = INVALID_FOLDER;
+  EditorSelection::setSelectedAsset(asset);
+}
+
+/*
+ */
+void
+ContentAssetUI::importDroppedFiles()
+{
+  if (m_droppedFiles.empty()) {
+    return;
+  }
+  Vector<Path> files;
+  const AssetCodecManager& codecs = AssetCodecManager::instance();
+  for (const Path& dropped : m_droppedFiles) {
+    if (!FileSystem::isDirectory(dropped)) {
+      files.push_back(dropped);
+      continue;
+    }
+    // Files no importer reads are expected in a folder (notes, licenses), so they are skipped
+    // without a word.
+    FileSystem::forEachFileChildRecursive(dropped, [&files, &codecs](const Path& file) {
+      if (codecs.getCodecForExtension(file.getExtension())) {
+        files.push_back(file);
+      }
+    });
+  }
+  m_droppedFiles.clear();
+  if (files.empty()) {
+    EditorNotifications::notify(NotificationLevel::Warning, "Nothing to import",
+                                "No importer reads the dropped files.");
+    return;
+  }
+  ImportDialog::importFiles(files, getCurrentFolderPath());
+}
+
 } // namespace chEngineSDK

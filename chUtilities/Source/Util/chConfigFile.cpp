@@ -14,6 +14,7 @@
 /************************************************************************/
 #include "chConfigFile.h"
 
+#include "chAlgorithm.h"
 #include "chFileSystem.h"
 #include "chLogger.h"
 #include "chPath.h"
@@ -198,6 +199,16 @@ ConfigFile::setValue(StringView section, StringView key, StringView value)
     }
   }
   target.entries.push_back({.key = String(key), .value = String(value)});
+}
+
+/*
+ */
+bool
+ConfigFile::removeSection(StringView name)
+{
+  return Algorithm::removeFirstIf(m_sections, [name](const Section& section) {
+    return StringUtils::equalsIgnoreCase(section.name, name);
+  });
 }
 
 /*

@@ -86,6 +86,12 @@ class CH_UTILITY_EXPORT ConfigFile
   void
   setValue(StringView section, StringView key, StringView value);
 
+  /**
+   * False when there is no section with that name.
+   */
+  bool
+  removeSection(StringView name);
+
   NODISCARD FORCEINLINE const Vector<Section>&
   getSections() const noexcept
   {

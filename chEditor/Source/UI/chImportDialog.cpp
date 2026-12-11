@@ -11,13 +11,20 @@
 
 #include "chAlgorithm.h"
 #include "chAssetCodec.h"
+#include "chAssetCodecManager.h"
+#include "chAssetThumbnails.h"
+#include "chAudioClipAsset.h"
 #include "chEditorNotifications.h"
 #include "chEnginePaths.h"
+#include "chFileSystem.h"
+#include "chFontAsset.h"
 #include "chJobSystem.h"
 #include "chLogger.h"
 #include "chMath.h"
 #include "chAssetManager.h"
 #include "chModelAsset.h"
+#include "chShaderAsset.h"
+#include "chShaderHotReload.h"
 #include "chSkeletonAsset.h"
 #include "chSTDThreading.h"
 #include "chStringUtils.h"
@@ -47,8 +54,20 @@ constexpr const ANSICHAR* kSkeletonNone = "None (import as static)";
 constexpr const ANSICHAR* kExpandModeLabels[] = {"Whole model", "One object per node",
                                                  "One object per mesh"};
 
+struct QueuedImport
+{
+  Path file{};
+  Path assetFolder{};
+  // Set for a reimport: the asset the result replaces, and the options it had.
+  UUID replaceTarget = UUID::null();
+  ImportSettings settings{};
+};
+
 struct DialogState
 {
+  // Files waiting for the dialog, oldest first.
+  Vector<QueuedImport> queue;
+  UUID replaceTarget = UUID::null();
   // Raw, because codecs live in plugins and must not be kept alive past their unloading;
   // the dialog only uses it while it is open. Not null from open() until the options close,
   // so a second import waits for the first.
@@ -251,6 +270,7 @@ endImport(DialogState& state)
   state.task.reset();
   state.progress.reset();
   state.codec = nullptr;
+  state.replaceTarget = UUID::null();
 }
 
 /*
@@ -317,6 +337,53 @@ takeChosenFile(DialogState& state)
   CH_LOG_INFO(ImportDialogLog, "Selected file: {0}", state.chosenFile);
   showOptions(state, Path(state.chosenFile));
 }
+
+/*
+ * One file at a time, once nothing else is open or running.
+ */
+void
+showNextQueued(DialogState& state)
+{
+  while (!state.codec && !state.queue.empty()) {
+    QueuedImport next = std::move(state.queue.front());
+    state.queue.erase(state.queue.begin());
+    const SPtr<IAssetCodec> codec =
+        AssetCodecManager::instance().getCodecForExtension(next.file.getExtension());
+    if (!codec) {
+      EditorNotifications::notify(NotificationLevel::Warning,
+                                  "Cannot import " + next.file.getFileName(),
+                                  "No importer reads this kind of file.");
+      continue;
+    }
+    state.codec = codec.get();
+    state.assetFolder = next.assetFolder;
+    showOptions(state, next.file);
+    state.replaceTarget = next.replaceTarget;
+    if (!next.replaceTarget.isNull()) {
+      state.settings = next.settings;
+    }
+  }
+}
+
+/*
+ * The new asset's file takes the place of the old one's, so the old UUID stays.
+ */
+SPtr<IAsset>
+replaceTarget(const DialogState& state, const SPtr<IAsset>& imported)
+{
+  AssetManager& assetManager = AssetManager::instance();
+  const SPtr<IAsset> target = assetManager.getAsset(state.replaceTarget);
+  const ANSICHAR* reason = nullptr;
+  if (!target || !ImportDialog::canReimport(*target, reason)) {
+    EditorNotifications::notify(NotificationLevel::Warning, "Reimport kept as a new asset",
+                                String(imported->getName()) + ": " +
+                                    (target ? reason : "the asset it replaced is gone."));
+    return imported;
+  }
+  AssetThumbnails::forget(*target);
+  const SPtr<IAsset> replaced = assetManager.replaceWithImported(target, imported);
+  return replaced;
+}
 } // namespace
 
 /*
@@ -358,10 +425,77 @@ ImportDialog::open(IAssetCodec& codec, const Path& assetFolder)
 /*
  */
 void
+ImportDialog::importFiles(Span<const Path> files, const Path& assetFolder)
+{
+  DialogState& state = getState();
+  for (const Path& file : files) {
+    state.queue.push_back({.file = file, .assetFolder = assetFolder});
+  }
+}
+
+/*
+ * Only types an import makes alone: a model brings materials, textures and clips along,
+ * which an import into its folder would make again next to the old ones.
+ */
+bool
+ImportDialog::canReimport(const IAsset& asset, const ANSICHAR*& outReason)
+{
+  const bool bSingleAsset = asset.isTypeOf<TextureAsset>() ||
+                            asset.isTypeOf<AudioClipAsset>() || asset.isTypeOf<FontAsset>() ||
+                            asset.isTypeOf<ShaderAsset>();
+  if (!bSingleAsset) {
+    outReason = "Only textures, sounds, fonts and shaders can be imported again in place.";
+    return false;
+  }
+  const Path& source = asset.getEditorData().sourceFile;
+  if (source.empty()) {
+    outReason = "It was not imported from a file.";
+    return false;
+  }
+  if (!FileSystem::isFile(source)) {
+    outReason = "Its source file is gone.";
+    return false;
+  }
+  // A shader compiles into its own asset, which may stay loaded.
+  if (!asset.isTypeOf<ShaderAsset>() && !asset.isUnloaded()) {
+    outReason = "It is in use: what uses it would keep the old data. Close the scene or "
+                "editor that shows it first.";
+    return false;
+  }
+  outReason = nullptr;
+  return true;
+}
+
+/*
+ */
+void
+ImportDialog::reimport(const SPtr<IAsset>& asset)
+{
+  const ANSICHAR* reason = nullptr;
+  if (!asset || !canReimport(*asset, reason)) {
+    return;
+  }
+  if (const SPtr<ShaderAsset> shader = asset->as<ShaderAsset>()) {
+    static_cast<void>(ShaderHotReload::compileAgain(shader));
+    return;
+  }
+  const AssetEditorData& editorData = asset->getEditorData();
+  getState().queue.push_back({.file = editorData.sourceFile,
+                              .assetFolder = Path(asset->getAssetPath()),
+                              .replaceTarget = asset->getUUID(),
+                              .settings = editorData.importSettings});
+}
+
+/*
+ */
+void
 ImportDialog::render()
 {
   DialogState& state = getState();
   takeChosenFile(state);
+  if (!state.bBrowsing) {
+    showNextQueued(state);
+  }
   if (state.task) {
     updateProgress(state);
   }
@@ -377,7 +511,18 @@ ImportDialog::render()
   }
 
   ImGui::Text("File: %s", state.sourceFile.getFileName().c_str());
-  ImGui::Text("Into: %s", state.assetFolder.toString().c_str());
+  const SPtr<IAsset> target = state.replaceTarget.isNull()
+                                   ? nullptr
+                                   : AssetManager::instance().getAsset(state.replaceTarget);
+  if (target) {
+    ImGui::Text("Replaces: %s/%s", target->getAssetPath(), target->getName());
+  }
+  else {
+    ImGui::Text("Into: %s", state.assetFolder.toString().c_str());
+  }
+  if (!state.queue.empty()) {
+    ImGui::TextDisabled("%u more files wait", static_cast<uint32>(state.queue.size()));
+  }
   if (state.bModelOptions) {
     renderModelOptions(state.settings);
   }
@@ -401,6 +546,7 @@ ImportDialog::render()
   }
   else if (bCancel) {
     state.codec = nullptr;
+    state.replaceTarget = UUID::null();
   }
 }
 
@@ -424,13 +570,21 @@ ImportDialog::update()
   else if (!state.bReadSucceeded) {
     CH_LOG_ERROR(ImportDialogLog, "Failed to import asset: {0}", state.sourceFile);
   }
-  else if (const SPtr<IAsset> asset = state.task->createAssets(state.assetFolder)) {
-    CH_LOG_INFO(ImportDialogLog, "Imported {0} as {1}", state.sourceFile, asset->getName());
-    EditorNotifications::notify(NotificationLevel::Success, String("Imported ") + asset->getName(),
-                                state.assetFolder.toString());
-    endImport(state);
-    state.onImported(asset);
-    return;
+  else if (SPtr<IAsset> asset = state.task->createAssets(state.assetFolder)) {
+    const bool bReimport = !state.replaceTarget.isNull();
+    if (bReimport) {
+      asset = replaceTarget(state, asset);
+    }
+    if (asset) {
+      CH_LOG_INFO(ImportDialogLog, "Imported {0} as {1}", state.sourceFile, asset->getName());
+      EditorNotifications::notify(NotificationLevel::Success,
+                                  String(bReimport ? "Reimported " : "Imported ") +
+                                      asset->getName(),
+                                  state.assetFolder.toString());
+      endImport(state);
+      state.onImported(asset);
+      return;
+    }
   }
   else {
     CH_LOG_ERROR(ImportDialogLog, "Failed to import asset: {0}", state.sourceFile);
