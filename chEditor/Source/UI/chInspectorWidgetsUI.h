@@ -23,7 +23,7 @@ struct AssetSlotDesc
 {
   const ANSICHAR* label = "";
   // Types listed by the picker and taken from drops.
-  Span<const UUID> typeIds;
+  Span<const UUID> typeIds{};
   const ANSICHAR* noneText = "None";
   const ANSICHAR* missingText = "Missing asset";
   const ANSICHAR* tooltip = nullptr;

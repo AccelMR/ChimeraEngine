@@ -123,12 +123,6 @@ isModifierKey(const InputKey key) noexcept
   }
 }
 
-const KeyChord&
-getDefaultShortcut(const EditorCommand& command, const SIZE_T index) noexcept
-{
-  return index == 0 ? command.desc.shortcut : command.desc.secondShortcut;
-}
-
 void
 saveUserShortcuts()
 {

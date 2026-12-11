@@ -73,19 +73,19 @@ struct KeyChord {
 
 struct EditorCommandDesc {
   // Stable, saved with the user's shortcuts: "Scene.Save".
-  String id;
-  String name;
+  String id{};
+  String name{};
   const ANSICHAR* icon = "";
-  String category;
-  KeyChord shortcut;
-  KeyChord secondShortcut;
+  String category{};
+  KeyChord shortcut{};
+  KeyChord secondShortcut{};
   EditorCommandContextFlags contexts = EditorCommandContext::Global;
   EditorCommandOptionFlags flags = EditorCommandOption::None;
-  Function<void()> execute;
+  Function<void()> execute{};
   // Null means always enabled.
-  Function<bool()> isEnabled;
+  Function<bool()> isEnabled{};
   // Set for settings that are on or off; menus show a check and the palette "On".
-  Function<bool()> isChecked;
+  Function<bool()> isChecked{};
 };
 
 struct EditorCommand {

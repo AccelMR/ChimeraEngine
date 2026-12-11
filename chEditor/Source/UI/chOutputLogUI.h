@@ -96,8 +96,8 @@ class OutputLogUI
   // One row of the table; with collapsing on, the first entry of a group and its size.
   struct LogRow
   {
-    uint64 sequence;
-    uint32 count;
+    uint64 sequence = 0;
+    uint32 count = 0;
   };
 
   void
@@ -269,9 +269,9 @@ class OutputLogUI
 
   struct Suggestion
   {
-    String name;
+    String name{};
     // Usage and help of a command, or the value of a setting.
-    String detail;
+    String detail{};
   };
 
   static constexpr SIZE_T MAX_SHOWN_SUGGESTIONS = 12;
