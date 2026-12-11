@@ -11,6 +11,7 @@
 
 #include <bit>
 #include <cstring>
+#include <cstdio>
 #include <ctime>
 
 #if USING(CH_CODECS)
@@ -37,9 +38,11 @@
 #include "chStringUtils.h"
 #include "chImportDialog.h"
 #include "chEditorScene.h"
+#include "chEditorNotifications.h"
 #include "chEditorSelection.h"
 #include "chEngineConfig.h"
 #include "chEnginePaths.h"
+#include "chEventDispatcherManager.h"
 #include "chFileSystem.h"
 #include "chMath.h"
 #include "chProjectPackager.h"
@@ -82,6 +85,51 @@ ConsoleVariable<int32> g_cvarTypeFilter(
     0,
     "Asset types the Content Browser shows, one bit per type in the order of the editor's "
     "AssetType; 0 shows every type.");
+ConsoleVariable<int32> g_cvarSortColumn(
+    "Editor.ContentBrowserSort",
+    0,
+    "How the Content Browser orders assets: 0 by name, 1 by type, 2 by date created.");
+ConsoleVariable<bool> g_cvarSortDescending("Editor.ContentBrowserSortDescending",
+                                           false,
+                                           "The Content Browser lists assets in reverse order.");
+
+/**
+ * What the Content Browser orders assets by; the values are what Editor.ContentBrowserSort
+ * stores.
+ */
+enum class ContentSort : int32
+{
+  Name = 0,
+  Type = 1,
+  Created = 2,
+  COUNT
+};
+
+constexpr const ANSICHAR* kSortNames[] = {"Name", "Type", "Date Created"};
+static_assert(sizeof(kSortNames) / sizeof(kSortNames[0]) ==
+              static_cast<SIZE_T>(ContentSort::COUNT));
+
+// A color per AssetType for the band under each tile, so the type reads at a glance.
+constexpr ImU32 kTypeColors[] = {
+    IM_COL32(120, 190, 255, 255), // Model
+    IM_COL32(230, 110, 110, 255), // Texture
+    IM_COL32(110, 210, 120, 255), // Material
+    IM_COL32(200, 120, 230, 255), // Shader
+    IM_COL32(90, 150, 255, 255),  // Prefab
+    IM_COL32(240, 170, 70, 255),  // Scene
+    IM_COL32(220, 220, 220, 255), // Skeleton
+    IM_COL32(120, 230, 220, 255), // Animation
+    IM_COL32(90, 200, 200, 255),  // AnimationGraph
+    IM_COL32(240, 220, 90, 255),  // Script
+    IM_COL32(250, 140, 190, 255), // SpriteAtlas
+    IM_COL32(180, 180, 255, 255), // Font
+    IM_COL32(255, 160, 110, 255), // Audio
+    IM_COL32(170, 230, 110, 255), // SpriteMaterial
+    IM_COL32(150, 230, 160, 255), // MaterialInstance
+    IM_COL32(130, 130, 130, 255), // Unknown
+};
+static_assert(sizeof(kTypeColors) / sizeof(kTypeColors[0]) ==
+              static_cast<SIZE_T>(AssetType::Unknown) + 1);
 
 constexpr float kMinTileSize = 50.0f;
 constexpr float kMaxTileSize = 300.0f;
@@ -186,18 +234,85 @@ pushTileColors()
 }
 
 
-// Long names are cut so they fit under a grid icon.
-using ShortName = ANSICHAR[13];
+using FittedName = ANSICHAR[256];
 
+/*
+ * The name as it fits in the width: whole when it does, else cut with "..." at the end.
+ */
 NODISCARD const ANSICHAR*
-shortenName(const ANSICHAR* name, ShortName& outBuffer)
+fitName(const ANSICHAR* name, float width, FittedName& outBuffer)
 {
-  if (std::strlen(name) <= 12) {
+  if (ImGui::CalcTextSize(name).x <= width) {
     return name;
   }
-  std::memcpy(outBuffer, name, 9);
-  std::memcpy(outBuffer + 9, "...", 4);
+  const float ellipsisWidth = ImGui::CalcTextSize("...").x;
+  SIZE_T length = Math::min(std::strlen(name), sizeof(outBuffer) - 4);
+  while (length > 0 && ImGui::CalcTextSize(name, name + length).x + ellipsisWidth > width) {
+    --length;
+  }
+  std::memcpy(outBuffer, name, length);
+  std::memcpy(outBuffer + length, "...", 4);
   return outBuffer;
+}
+
+/*
+ * A creation time from the editor data as local "YYYY-MM-DD" (or with the time of day);
+ * empty when unknown.
+ */
+const ANSICHAR*
+formatCreationTime(uint64 creationTime, bool bWithTime, ANSICHAR (&outBuffer)[32])
+{
+  outBuffer[0] = '\0';
+  if (creationTime == 0) {
+    return outBuffer;
+  }
+  const std::time_t time = static_cast<std::time_t>(creationTime);
+  // std::localtime returns a pointer to shared static data, so it is not thread-safe; the
+  // platform versions fill a local struct instead.
+  struct tm timeInfo = {};
+#if USING(CH_PLATFORM_WIN32)
+  const bool bHasLocalTime = localtime_s(&timeInfo, &time) == 0;
+#else
+  const bool bHasLocalTime = localtime_r(&time, &timeInfo) != nullptr;
+#endif
+  if (bHasLocalTime) {
+    std::strftime(outBuffer, sizeof(outBuffer), bWithTime ? "%Y-%m-%d %H:%M" : "%Y-%m-%d",
+                  &timeInfo);
+  }
+  return outBuffer;
+}
+
+/*
+ * The type name without its "Asset" ending, the way people say it: "Model", "Material".
+ */
+NODISCARD StringView
+getTypeLabel(const IAsset& asset)
+{
+  StringView name(asset.getTypeName());
+  constexpr StringView kSuffix = "Asset";
+  if (name.size() > kSuffix.size() && name.ends_with(kSuffix)) {
+    name.remove_suffix(kSuffix.size());
+  }
+  return name;
+}
+
+NODISCARD ContentSort
+getSortColumn()
+{
+  const int32 value = g_cvarSortColumn.get();
+  return value >= 0 && value < static_cast<int32>(ContentSort::COUNT)
+             ? static_cast<ContentSort>(value)
+             : ContentSort::Name;
+}
+
+void
+setSort(ContentSort sort, bool bDescending)
+{
+  g_cvarSortColumn.set(static_cast<int32>(sort), ConsoleVariableSource::Console);
+  g_cvarSortDescending.set(bDescending, ConsoleVariableSource::Console);
+  ANSICHAR buffer[StringUtils::MAX_INTEGER_CHARS];
+  saveSetting("ContentBrowserSort", StringUtils::toChars(buffer, g_cvarSortColumn.get()));
+  saveSetting("ContentBrowserSortDescending", bDescending ? "true" : "false");
 }
 
 /*
@@ -284,6 +399,9 @@ ContentAssetUI::ContentAssetUI()
       ImportDialog::onAssetImported([this](const SPtr<IAsset>&) { refreshAssets(); });
   m_onSceneCreated =
       EditorScene::onAssetCreated([this](const SPtr<IAsset>&) { refreshAssets(); });
+  // Kept until the browser draws, which knows the folder it shows.
+  m_onFileDropped = EventDispatcherManager::instance().OnFileDropped.connect(
+      [this](const Path& file, float, float) { m_droppedFiles.push_back(file); });
 }
 
 /*
@@ -311,7 +429,8 @@ ContentAssetUI::renderContentAssetUI()
   syncAssetSelection();
 
   const SPtr<IAsset> assetToReveal = g_assetToReveal.lock();
-  if (assetToReveal) {
+  // Dropped files land in the folder shown, so the browser comes forward to show where.
+  if (assetToReveal || !m_droppedFiles.empty()) {
     ImGui::SetNextWindowFocus();
   }
   if (!ImGui::Begin(ICON_FA_FOLDER_OPEN "  Content Browser###ContentBrowser",
@@ -329,6 +448,7 @@ ContentAssetUI::renderContentAssetUI()
     selectOnlyAsset(assetToReveal);
   }
 
+  importDroppedFiles();
   reportShortcutContext();
   handleNavigationShortcuts();
   renderToolbar();
@@ -339,6 +459,7 @@ ContentAssetUI::renderContentAssetUI()
   renderFolderTree();
   ImGui::SameLine();
   renderAssetDisplayArea();
+  handleArrowKeys();
 
   if (m_requestedFolder != INVALID_FOLDER) {
     m_currentFolder = m_requestedFolder;
@@ -650,10 +771,22 @@ ContentAssetUI::renderViewSettings()
   if (ImGui::Button(ICON_FA_COG "##ViewSettings")) {
     ImGui::OpenPopup("ViewSettings");
   }
-  ImGui::SetItemTooltip("Tile size and thumbnails");
+  ImGui::SetItemTooltip("Order, tile size and thumbnails");
   if (!ImGui::BeginPopup("ViewSettings")) {
     return;
   }
+
+  ImGui::SeparatorText("Order");
+  int32 sort = static_cast<int32>(getSortColumn());
+  bool bDescending = g_cvarSortDescending.get();
+  ImGui::SetNextItemWidth(ImGui::GetFontSize() * 10.0f);
+  const bool bSortChanged =
+      ImGui::Combo("Sort By", &sort, kSortNames, static_cast<int32>(ContentSort::COUNT));
+  if (ImGui::Checkbox("Descending", &bDescending) || bSortChanged) {
+    setSort(static_cast<ContentSort>(sort), bDescending);
+    m_needsFilterUpdate = true;
+  }
+  ImGui::SetItemTooltip("The list view's column headers also change the order.");
 
   ImGui::SeparatorText("Tiles");
   float tileSize = getTileSize();
@@ -695,15 +828,26 @@ ContentAssetUI::renderAssetDisplayArea()
     rebuildVisibleAssets();
   }
 
+  // A group, so the count line goes under the area and not under the folder tree.
+  ImGui::BeginGroup();
   // With Ctrl held the wheel zooms the tiles instead of scrolling them.
   const bool bZoom = !g_cvarListView.get() && ImGui::GetIO().KeyCtrl;
-  ImGui::BeginChild("AssetArea", ImVec2(0, 0), ImGuiChildFlags_None,
-                    bZoom ? ImGuiWindowFlags_NoScrollWithMouse : ImGuiWindowFlags_None);
+  // The arrow keys move the selection here (handleArrowKeys), not ImGui's focus.
+  ImGui::BeginChild("AssetArea", ImVec2(0.0f, -ImGui::GetTextLineHeightWithSpacing()),
+                    ImGuiChildFlags_None,
+                    ImGuiWindowFlags_NoNavInputs |
+                        (bZoom ? ImGuiWindowFlags_NoScrollWithMouse : ImGuiWindowFlags_None));
+  m_bAreaFocused = ImGui::IsWindowFocused();
+  m_gridColumns = 1;
   if (bZoom) {
     handleTileZoom();
   }
 
-  if (g_cvarListView.get()) {
+  const SIZE_T itemCount = getVisibleSubfolders().size() + m_visibleAssets.size();
+  if (itemCount == 0) {
+    renderEmptyState();
+  }
+  else if (g_cvarListView.get()) {
     renderListView();
   }
   else {
@@ -717,6 +861,53 @@ ContentAssetUI::renderAssetDisplayArea()
   ImGui::EndChild();
   // A folder inside the area is a smaller target, so ImGui gives it the drop instead.
   acceptFolderDrop(getCurrentFolderPath());
+
+  ImGui::TextDisabled("%u %s", static_cast<uint32>(itemCount),
+                      itemCount == 1 ? "item" : "items");
+  if (m_selectedAssets.size() > 1) {
+    ImGui::SameLine();
+    ImGui::TextDisabled("- %u selected", static_cast<uint32>(m_selectedAssets.size()));
+  }
+  ImGui::EndGroup();
+}
+
+/*
+ * Said in the middle of the area, so an empty folder or a search that found nothing does
+ * not look like a list that failed to load.
+ */
+void
+ContentAssetUI::renderEmptyState()
+{
+  const bool bFiltered = m_searchBuffer[0] != '\0' || getTypeFilter() != 0;
+  const ANSICHAR* text =
+      bFiltered ? "Nothing matches the search or the type filter." : "This folder is empty.";
+  const ANSICHAR* hint = bFiltered ? nullptr
+                                   : "Right click to create an asset or a folder, or import "
+                                     "one.";
+  const ImVec2 available = ImGui::GetContentRegionAvail();
+  const float lineHeight = ImGui::GetTextLineHeightWithSpacing();
+  const float blockHeight = lineHeight * 2.0f + ImGui::GetFrameHeight();
+  ImGui::SetCursorPosY(ImGui::GetCursorPosY() + Math::max((available.y - blockHeight) * 0.5f,
+                                                          0.0f));
+  const auto centered = [&available](const ANSICHAR* line) {
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() +
+                         Math::max((available.x - ImGui::CalcTextSize(line).x) * 0.5f, 0.0f));
+  };
+  centered(text);
+  ImGui::TextDisabled("%s", text);
+  if (hint) {
+    centered(hint);
+    ImGui::TextDisabled("%s", hint);
+    return;
+  }
+  const ANSICHAR* clearLabel = ICON_FA_TIMES "  Clear Search and Filter";
+  ImGui::SetCursorPosX(ImGui::GetCursorPosX() +
+                       Math::max((available.x - getButtonWidth(clearLabel)) * 0.5f, 0.0f));
+  if (ImGui::Button(clearLabel)) {
+    m_searchBuffer[0] = '\0';
+    setTypeFilter(0);
+    m_needsFilterUpdate = true;
+  }
 }
 
 /*
@@ -731,6 +922,27 @@ ContentAssetUI::rebuildVisibleAssets()
       m_visibleAssets.push_back(i);
     }
   }
+
+  // Ties fall back to the name, so the order never depends on the scan.
+  const ContentSort sort = getSortColumn();
+  const bool bDescending = g_cvarSortDescending.get();
+  Algorithm::sort(m_visibleAssets, [this, sort, bDescending](uint32 aIndex, uint32 bIndex) {
+    const IAsset& a = *m_assets[aIndex];
+    const IAsset& b = *m_assets[bIndex];
+    int32 order = 0;
+    if (sort == ContentSort::Type) {
+      order = StringUtils::compareIgnoreCase(a.getTypeName(), b.getTypeName());
+    }
+    else if (sort == ContentSort::Created) {
+      const uint64 aTime = a.getEditorData().creationTime;
+      const uint64 bTime = b.getEditorData().creationTime;
+      order = aTime < bTime ? -1 : (aTime > bTime ? 1 : 0);
+    }
+    if (order == 0) {
+      order = StringUtils::compareIgnoreCase(a.getName(), b.getName());
+    }
+    return bDescending ? order > 0 : order < 0;
+  });
   m_needsFilterUpdate = false;
 }
 
@@ -784,6 +996,7 @@ ContentAssetUI::renderGridView()
   if (columns < 1) {
     columns = 1;
   }
+  m_gridColumns = columns;
 
   // Subfolders come first. The clipper works on rows of the grid, which all have the same
   // height.
@@ -797,6 +1010,9 @@ ContentAssetUI::renderGridView()
   if (const int32 renameItem = findRenameFocusItem(); renameItem >= 0) {
     clipper.IncludeItemByIndex(renameItem / columns);
   }
+  if (m_scrollToVisible >= 0) {
+    clipper.IncludeItemByIndex((folderCount + m_scrollToVisible) / columns);
+  }
   while (clipper.Step()) {
     for (int32 row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
       const int32 first = row * columns;
@@ -807,6 +1023,12 @@ ContentAssetUI::renderGridView()
         }
         else {
           renderGridAssetItem(m_assets[m_visibleAssets[i - folderCount]], i - first);
+          if (i - folderCount == m_scrollToVisible) {
+            if (!ImGui::IsItemVisible()) {
+              ImGui::SetScrollHereY();
+            }
+            m_scrollToVisible = -1;
+          }
         }
       }
     }
@@ -818,13 +1040,26 @@ ContentAssetUI::renderGridView()
 void
 ContentAssetUI::renderListView()
 {
-  if (!ImGui::BeginTable("AssetTable", 3,
+  // Not the name the table had with its icon column, so widths saved for those columns are
+  // not given to these.
+  if (!ImGui::BeginTable("AssetList", 3,
                          ImGuiTableFlags_Resizable | ImGuiTableFlags_Sortable |
-                             ImGuiTableFlags_Borders)) {
+                             ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg)) {
     return;
   }
 
   setupTableColumns();
+  if (ImGuiTableSortSpecs* specs = ImGui::TableGetSortSpecs();
+      specs && specs->SpecsDirty && specs->SpecsCount > 0) {
+    const ImGuiTableColumnSortSpecs& column = specs->Specs[0];
+    const bool bDescending = column.SortDirection == ImGuiSortDirection_Descending;
+    const ContentSort sort = static_cast<ContentSort>(column.ColumnIndex);
+    if (sort != getSortColumn() || bDescending != g_cvarSortDescending.get()) {
+      setSort(sort, bDescending);
+      m_needsFilterUpdate = true;
+    }
+    specs->SpecsDirty = false;
+  }
 
   const Vector<uint32>& folders = getVisibleSubfolders();
   const int32 folderCount = static_cast<int32>(folders.size());
@@ -833,6 +1068,9 @@ ContentAssetUI::renderListView()
   if (const int32 renameItem = findRenameFocusItem(); renameItem >= 0) {
     clipper.IncludeItemByIndex(renameItem);
   }
+  if (m_scrollToVisible >= 0) {
+    clipper.IncludeItemByIndex(folderCount + m_scrollToVisible);
+  }
   while (clipper.Step()) {
     for (int32 i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
       if (i < folderCount) {
@@ -840,6 +1078,12 @@ ContentAssetUI::renderListView()
       }
       else {
         renderListAssetItem(m_assets[m_visibleAssets[i - folderCount]]);
+        if (i - folderCount == m_scrollToVisible) {
+          if (!ImGui::IsItemVisible()) {
+            ImGui::SetScrollHereY();
+          }
+          m_scrollToVisible = -1;
+        }
       }
     }
   }
@@ -852,9 +1096,24 @@ ContentAssetUI::renderListView()
 void
 ContentAssetUI::setupTableColumns()
 {
-  ImGui::TableSetupColumn("Icon", ImGuiTableColumnFlags_WidthFixed, 40.0f);
-  ImGui::TableSetupColumn("Name", ImGuiTableColumnFlags_WidthStretch);
-  ImGui::TableSetupColumn("Type", ImGuiTableColumnFlags_WidthFixed, 100.0f);
+  // In ContentSort order, so a column index is the sort it asks for. The one the setting
+  // holds starts sorted, for when the table has nothing saved.
+  const ContentSort sort = getSortColumn();
+  const ImGuiTableColumnFlags direction = g_cvarSortDescending.get()
+                                              ? ImGuiTableColumnFlags_PreferSortDescending
+                                              : ImGuiTableColumnFlags_PreferSortAscending;
+  const auto flagsFor = [sort, direction](ContentSort column) {
+    return column == sort ? ImGuiTableColumnFlags_DefaultSort | direction
+                          : ImGuiTableColumnFlags_None;
+  };
+  const float fontSize = ImGui::GetFontSize();
+  ImGui::TableSetupColumn("Name",
+                          ImGuiTableColumnFlags_WidthStretch | flagsFor(ContentSort::Name));
+  ImGui::TableSetupColumn("Type", ImGuiTableColumnFlags_WidthFixed | flagsFor(ContentSort::Type),
+                          fontSize * 8.0f);
+  ImGui::TableSetupColumn("Date Created",
+                          ImGuiTableColumnFlags_WidthFixed | flagsFor(ContentSort::Created),
+                          fontSize * 7.0f);
   ImGui::TableHeadersRow();
 }
 
@@ -891,25 +1150,34 @@ ContentAssetUI::renderListAssetItem(const SPtr<IAsset>& asset)
   ImGui::PushID(asset.get());
 
   ImGui::TableSetColumnIndex(0);
+  // The thumbnail, or the type icon, in front of the name instead of a column of its own.
+  const AssetIcon assetIcon = UIHelpers::getIconFromAssetType(asset);
   const uint64 thumbnail = AssetThumbnails::get(asset);
+  const float side = ImGui::GetTextLineHeight();
   if (thumbnail != 0) {
-    const float side = ImGui::GetTextLineHeight();
     ImGui::Image(static_cast<ImTextureID>(thumbnail), ImVec2(side, side));
   }
   else {
-    ImGui::TextUnformatted(UIHelpers::getIconFromAssetType(asset).icon);
+    ImGui::PushStyleColor(ImGuiCol_Text, kTypeColors[static_cast<SIZE_T>(assetIcon.type)]);
+    ImGui::TextUnformatted(assetIcon.icon);
+    ImGui::PopStyleColor();
   }
-
-  ImGui::TableSetColumnIndex(1);
+  ImGui::SameLine();
   if (!renderInlineRename(asset)) {
     renderSelectableAssetName(asset);
+    renderAssetTooltip(asset);
   }
 
   handleAssetContextMenu(asset);
 
-  ImGui::TableSetColumnIndex(2);
-  ImGui::TextUnformatted(asset->getTypeName());
+  ImGui::TableSetColumnIndex(1);
+  const StringView typeLabel = getTypeLabel(*asset);
+  ImGui::TextUnformatted(typeLabel.data(), typeLabel.data() + typeLabel.size());
 
+  ImGui::TableSetColumnIndex(2);
+  ANSICHAR created[32];
+  ImGui::TextDisabled("%s", formatCreationTime(asset->getEditorData().creationTime, false,
+                                               created));
 
   ImGui::PopID();
 }
@@ -947,9 +1215,15 @@ ContentAssetUI::renderAssetIconButton(const SPtr<IAsset>& asset)
 
   ImGui::PopStyleColor(3);
 
-  // Over a thumbnail the type icon goes small in a corner, so it does not hide the picture.
   const ImVec2 buttonMin = ImGui::GetItemRectMin();
+  const ImVec2 buttonMax = ImGui::GetItemRectMax();
   ImDrawList* drawList = ImGui::GetWindowDrawList();
+  const float bandHeight = Math::max(ImGui::GetFontSize() * 0.18f, 2.0f);
+  drawList->AddRectFilled(ImVec2(buttonMin.x, buttonMax.y - bandHeight), buttonMax,
+                          kTypeColors[static_cast<SIZE_T>(assetIcon.type)],
+                          ImGui::GetStyle().FrameRounding, ImDrawFlags_RoundCornersBottom);
+
+  // Over a thumbnail the type icon goes small in a corner, so it does not hide the picture.
   if (thumbnail != 0) {
     const float iconSize = ImGui::GetFontSize();
     const ImVec2 padding = ImGui::GetStyle().FramePadding;
@@ -976,11 +1250,15 @@ ContentAssetUI::renderAssetNameInGrid(const SPtr<IAsset>& asset)
     return;
   }
 
-  ShortName shortName;
-  const ANSICHAR* displayName = shortenName(asset->getName(), shortName);
+  FittedName fittedName;
+  const float padding = ImGui::GetStyle().FramePadding.x * 2.0f;
+  const ANSICHAR* displayName =
+      fitName(asset->getName(), Math::max(tileSize - padding, 1.0f), fittedName);
 
   ImGui::SetCursorPosX(ImGui::GetCursorPosX() +
-                       (tileSize - ImGui::CalcTextSize(displayName).x) * 0.5f);
+                       Math::max((tileSize - ImGui::CalcTextSize(displayName).x - padding) *
+                                     0.5f,
+                                 0.0f));
 
   ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
   ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
@@ -988,10 +1266,11 @@ ContentAssetUI::renderAssetNameInGrid(const SPtr<IAsset>& asset)
   ImGui::PushStyleColor(ImGuiCol_ButtonActive,
                         ImGui::GetStyleColorVec4(ImGuiCol_HeaderActive));
 
+  // A click on the name selects like one on the tile and a double click opens; F2 renames.
   ImGui::Button(displayName);
-
+  handleAssetClick(asset);
   if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
-    startInlineRename(asset);
+    openAsset(asset);
   }
 
   ImGui::PopStyleColor(3);
@@ -1032,97 +1311,91 @@ ContentAssetUI::handleAssetContextMenu(const SPtr<IAsset>& asset)
 void
 ContentAssetUI::renderAssetTooltip(const SPtr<IAsset>& asset)
 {
-  if (!ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
+  if (!ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal) || !ImGui::BeginTooltip()) {
     return;
   }
-
   const AssetEditorData& editorData = asset->getEditorData();
-  const std::time_t createdAtTimeT = static_cast<std::time_t>(editorData.creationTime);
-
-  // std::localtime returns a pointer to shared static data, so it is not thread-safe; the
-  // platform versions fill a local struct instead.
-  ANSICHAR createdAtStr[64] = {};
-  struct tm timeInfo = {};
-#if USING(CH_PLATFORM_WIN32)
-  const bool hasLocalTime = localtime_s(&timeInfo, &createdAtTimeT) == 0;
-#else
-  const bool hasLocalTime = localtime_r(&createdAtTimeT, &timeInfo) != nullptr;
-#endif
-  if (editorData.creationTime != 0 && hasLocalTime) {
-    std::strftime(createdAtStr, sizeof(createdAtStr), "%Y-%m-%d %H:%M:%S", &timeInfo);
+  ImGui::TextUnformatted(asset->getName());
+  const StringView typeLabel = getTypeLabel(*asset);
+  ImGui::TextDisabled("%.*s", static_cast<int32>(typeLabel.size()), typeLabel.data());
+  ImGui::Separator();
+  ImGui::Text("Path: %s/%s", asset->getAssetPath(), asset->getName());
+  if (!editorData.sourceFile.empty()) {
+    ImGui::Text("Source: %s%s%s", editorData.sourceFile.toString().c_str(),
+                editorData.sourcePart.empty() ? "" : " # ", editorData.sourcePart.c_str());
+  }
+  // Read only while the tooltip shows; one file system call.
+  const uint64 fileSize = FileSystem::getFileSize(asset->getFilePath());
+  if (fileSize >= 1024 * 1024) {
+    ImGui::Text("Size on disk: %.2f MB", static_cast<double>(fileSize) / (1024.0 * 1024.0));
   }
   else {
-    StringUtils::copyToBuffer(createdAtStr, "Unknown");
+    ImGui::Text("Size on disk: %.1f KB", static_cast<double>(fileSize) / 1024.0);
   }
-
-  ImGui::BeginTooltip();
-  ImGui::Text("UUID: %s", asset->getUUID().toString().c_str());
-  ImGui::Text("Name: %s", asset->getName());
-  ImGui::Text("Type: %s", asset->getTypeName());
-  ImGui::Text("Type UUID: %s", asset->getAssetTypeId().toString().c_str());
-  ImGui::Text("Created At: %s", createdAtStr);
-  ImGui::Text("Source: %s%s%s", editorData.sourceFile.toString().c_str(),
-              editorData.sourcePart.empty() ? "" : " # ", editorData.sourcePart.c_str());
-  ImGui::Text("Asset Path: %s", asset->getAssetPath());
+  ANSICHAR created[32];
+  if (formatCreationTime(editorData.creationTime, true, created)[0] != '\0') {
+    ImGui::Text("Created: %s", created);
+  }
   ImGui::EndTooltip();
 }
 
 /*
+ * Lists what goes and warns about the assets that reference it, which are left pointing at a
+ * missing asset (a material without its texture).
  */
 void
 ContentAssetUI::renderDeleteConfirmationPopup()
 {
-  if (!m_showDeleteConfirmation || !m_assetToDelete) {
-    m_showDeleteConfirmation = false;
+  constexpr const ANSICHAR* kPopupName = "Delete Assets?###DeleteAssets";
+  if (m_bOpenDeleteConfirmation) {
+    ImGui::OpenPopup(kPopupName);
+    m_bOpenDeleteConfirmation = false;
+  }
+  ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing,
+                          ImVec2(0.5f, 0.5f));
+  if (!ImGui::BeginPopupModal(kPopupName, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
     return;
   }
-  ImGui::OpenPopup("Delete Asset?");
 
-  if (ImGui::BeginPopupModal("Delete Asset?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-    if (m_assetToDelete) {
-      ImGui::Text("Are you sure you want to delete this asset?");
-      ImGui::Separator();
-      ImGui::Text("Name: %s", m_assetToDelete->getName());
-      ImGui::Text("Type: %s", m_assetToDelete->getTypeName());
-      ImGui::Separator();
-      ImGui::Text("This action cannot be undone!");
-
-      if (ImGui::Button("Delete", ImVec2(120, 0))) {
-        const Path assetFile = m_assetToDelete->getFilePath();
-        const bool bRemovedCorrectly = FileSystem::removeFile(assetFile);
-
-        if (bRemovedCorrectly) {
-          AssetInspectorUI::close(*m_assetToDelete);
-          SpriteAtlasEditorUI::close(*m_assetToDelete);
-          AnimationPreviewUI::close(*m_assetToDelete);
-          AnimationGraphEditorUI::close(*m_assetToDelete);
-          if (EditorSelection::getSelectedAsset() == m_assetToDelete) {
-            EditorSelection::setSelectedAsset(nullptr);
-          }
-          AssetThumbnails::forget(*m_assetToDelete);
-          AssetManager::instance().removeAsset(m_assetToDelete->getUUID());
-          refreshAssets();
-          CH_LOG_DEBUG(ContentAssetUILog, "Deleted asset: {0}", m_assetToDelete->getName());
-        }
-        else {
-          CH_LOG_ERROR(ContentAssetUILog, "Failed to delete asset file: {0}",
-                       m_assetToDelete->getName());
-        }
-
-        m_assetToDelete = nullptr;
-        ImGui::CloseCurrentPopup();
-      }
-
-      ImGui::SameLine();
-
-      if (ImGui::Button("Cancel", ImVec2(120, 0))) {
-        m_assetToDelete = nullptr;
-        ImGui::CloseCurrentPopup();
-      }
-    }
-
-    ImGui::EndPopup();
+  constexpr SIZE_T kMaxListed = 8;
+  if (m_assetsToDelete.size() == 1) {
+    const StringView typeLabel = getTypeLabel(*m_assetsToDelete[0]);
+    ImGui::Text("Delete %s (%.*s)?", m_assetsToDelete[0]->getName(),
+                static_cast<int32>(typeLabel.size()), typeLabel.data());
   }
+  else {
+    ImGui::Text("Delete %u assets?", static_cast<uint32>(m_assetsToDelete.size()));
+    for (SIZE_T i = 0; i < m_assetsToDelete.size() && i < kMaxListed; ++i) {
+      ImGui::BulletText("%s", m_assetsToDelete[i]->getName());
+    }
+    if (m_assetsToDelete.size() > kMaxListed) {
+      ImGui::TextDisabled("and %u more",
+                          static_cast<uint32>(m_assetsToDelete.size() - kMaxListed));
+    }
+  }
+  if (m_deleteSkippedCount > 0) {
+    ImGui::TextDisabled("%u selected assets are in use and stay.", m_deleteSkippedCount);
+  }
+  if (m_deleteReferencerCount > 0) {
+    ImGui::TextColored(ImVec4(0.95f, 0.75f, 0.35f, 1.0f),
+                       "%u other assets reference them and will miss them.",
+                       m_deleteReferencerCount);
+  }
+  ImGui::TextDisabled("This cannot be undone.");
+  ImGui::Separator();
+
+  const float buttonWidth = ImGui::GetFontSize() * 7.0f;
+  if (ImGui::Button("Delete", ImVec2(buttonWidth, 0.0f))) {
+    deleteAssets();
+    ImGui::CloseCurrentPopup();
+  }
+  ImGui::SameLine();
+  if (ImGui::Button("Cancel", ImVec2(buttonWidth, 0.0f)) ||
+      ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+    m_assetsToDelete.clear();
+    ImGui::CloseCurrentPopup();
+  }
+  ImGui::EndPopup();
 }
 
 /*
@@ -1196,13 +1469,61 @@ ContentAssetUI::renderAssetContextMenu(const SPtr<IAsset>& asset)
     ImGui::CloseCurrentPopup();
   }
 
+  const Vector<SPtr<IAsset>> targets = getActionTargets(asset);
+  const bool bSeveral = targets.size() > 1;
+  if (ImGui::MenuItem(ICON_FA_CLONE "  Duplicate",
+                      EditorCommands::getShortcutLabel("ContentBrowser.Duplicate"))) {
+    duplicateAssets(targets);
+  }
+  if (bSeveral) {
+    ImGui::SetItemTooltip("Duplicates the %u selected assets.",
+                          static_cast<uint32>(targets.size()));
+  }
+
+  const ANSICHAR* reimportReason = nullptr;
+  const bool bCanReimport = ImportDialog::canReimport(*asset, reimportReason);
+  if (ImGui::MenuItem(ICON_FA_FILE_IMPORT "  Reimport", nullptr, false, bCanReimport)) {
+    for (const SPtr<IAsset>& target : targets) {
+      const ANSICHAR* reason = nullptr;
+      if (ImportDialog::canReimport(*target, reason)) {
+        ImportDialog::reimport(target);
+      }
+    }
+  }
+  if (reimportReason) {
+    ImGui::SetItemTooltip("%s", reimportReason);
+  }
+  else {
+    ImGui::SetItemTooltip("Imports %s again with its options, keeping the asset.",
+                          asset->getEditorData().sourceFile.getFileName().c_str());
+  }
+
+  ImGui::Separator();
+  if (ImGui::MenuItem(ICON_FA_COPY "  Copy Path",
+                      EditorCommands::getShortcutLabel("ContentBrowser.CopyPath"))) {
+    copyPaths(targets);
+  }
+  if (ImGui::MenuItem(ICON_FA_EXTERNAL_LINK_ALT "  Show in Explorer")) {
+    UIHelpers::openFileInSystem(Path(asset->getAssetPath()));
+  }
+  renderReferencedByMenu(asset);
+
   ImGui::Separator();
 
-  if (ImGui::MenuItem(ICON_FA_TRASH_ALT "  Delete", nullptr, false, asset->isUnloaded())) {
-    m_assetToDelete = asset;
-    m_showDeleteConfirmation = true;
-
-    ImGui::CloseCurrentPopup();
+  bool bAnyUnloaded = false;
+  for (const SPtr<IAsset>& target : targets) {
+    bAnyUnloaded = bAnyUnloaded || target->isUnloaded();
+  }
+  if (ImGui::MenuItem(ICON_FA_TRASH_ALT "  Delete",
+                      EditorCommands::getShortcutLabel("ContentBrowser.Delete"), false,
+                      bAnyUnloaded)) {
+    requestDelete(targets);
+  }
+  if (!bAnyUnloaded) {
+    ImGui::SetItemTooltip("It is in use: close the scene or editor that shows it first.");
+  }
+  else if (bSeveral) {
+    ImGui::SetItemTooltip("Deletes the %u selected assets.", static_cast<uint32>(targets.size()));
   }
 }
 
@@ -2169,10 +2490,11 @@ ContentAssetUI::renderGridFolderItem(uint32 folderIndex, int32 column)
                                       UIHelpers::getFolderIcon(false));
 
   if (!renderFolderRename(folderIndex)) {
-    ShortName shortName;
-    const ANSICHAR* displayName = shortenName(folder.name.c_str(), shortName);
+    FittedName fittedName;
+    const ANSICHAR* displayName = fitName(folder.name.c_str(), tileSize, fittedName);
     ImGui::SetCursorPosX(ImGui::GetCursorPosX() +
-                         (tileSize - ImGui::CalcTextSize(displayName).x) * 0.5f);
+                         Math::max((tileSize - ImGui::CalcTextSize(displayName).x) * 0.5f,
+                                   0.0f));
     ImGui::TextUnformatted(displayName);
   }
 
@@ -2193,9 +2515,10 @@ ContentAssetUI::renderListFolderItem(uint32 folderIndex)
   ImGui::PushID(static_cast<int32>(folderIndex));
 
   ImGui::TableSetColumnIndex(0);
+  ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(230, 190, 90, 255));
   ImGui::TextUnformatted(UIHelpers::getFolderIcon(false));
-
-  ImGui::TableSetColumnIndex(1);
+  ImGui::PopStyleColor();
+  ImGui::SameLine();
   if (!renderFolderRename(folderIndex)) {
     if (ImGui::Selectable(folder.name.c_str(), m_selectedFolder == folderIndex,
                           ImGuiSelectableFlags_SpanAllColumns)) {
@@ -2210,7 +2533,7 @@ ContentAssetUI::renderListFolderItem(uint32 folderIndex)
     handleFolderContextMenu(folderIndex);
   }
 
-  ImGui::TableSetColumnIndex(2);
+  ImGui::TableSetColumnIndex(1);
   ImGui::TextUnformatted("Folder");
 
   ImGui::PopID();
@@ -2590,4 +2913,343 @@ ContentAssetUI::renderCreateMenuItems()
     }
   }
 }
+/*
+ */
+bool
+ContentAssetUI::hasSelectedAssets() const
+{
+  return !m_selectedAssets.empty();
+}
+
+/*
+ */
+void
+ContentAssetUI::deleteSelected()
+{
+  requestDelete(m_selectedAssets);
+}
+
+/*
+ */
+void
+ContentAssetUI::openSelected()
+{
+  if (const SPtr<IAsset>& active = EditorSelection::getSelectedAsset()) {
+    openAsset(active);
+  }
+}
+
+/*
+ */
+void
+ContentAssetUI::selectAllVisible()
+{
+  if (m_visibleAssets.empty()) {
+    return;
+  }
+  m_selectedAssets.clear();
+  m_selectedAssets.reserve(m_visibleAssets.size());
+  for (const uint32 index : m_visibleAssets) {
+    m_selectedAssets.push_back(m_assets[index]);
+  }
+  m_selectedFolder = INVALID_FOLDER;
+  m_selectionAnchor = m_selectedAssets.front();
+  EditorSelection::setSelectedAsset(m_selectedAssets.back());
+}
+
+/*
+ */
+void
+ContentAssetUI::duplicateSelected()
+{
+  duplicateAssets(m_selectedAssets);
+}
+
+/*
+ */
+void
+ContentAssetUI::copySelectedPaths() const
+{
+  copyPaths(m_selectedAssets);
+}
+
+/*
+ */
+Vector<SPtr<IAsset>>
+ContentAssetUI::getActionTargets(const SPtr<IAsset>& asset) const
+{
+  if (m_selectedAssets.size() > 1 && isAssetSelected(asset)) {
+    return m_selectedAssets;
+  }
+  return {asset};
+}
+
+/*
+ */
+void
+ContentAssetUI::requestDelete(const Vector<SPtr<IAsset>>& assets)
+{
+  m_assetsToDelete.clear();
+  m_deleteSkippedCount = 0;
+  for (const SPtr<IAsset>& asset : assets) {
+    if (asset->isUnloaded()) {
+      m_assetsToDelete.push_back(asset);
+    }
+    else {
+      ++m_deleteSkippedCount;
+    }
+  }
+  if (m_assetsToDelete.empty()) {
+    EditorNotifications::notify(NotificationLevel::Warning, "Nothing deleted",
+                                "The selected assets are in use. Close the scene or editor "
+                                "that shows them first.");
+    return;
+  }
+
+  // Saved references are known without loading anything, so this only walks the list.
+  m_deleteReferencerCount = 0;
+  for (const SPtr<IAsset>& other : m_assets) {
+    if (Algorithm::contains(m_assetsToDelete, other)) {
+      continue;
+    }
+    for (const UUID& reference : other->getReferencedAssets()) {
+      if (Algorithm::containsIf(m_assetsToDelete, [&reference](const SPtr<IAsset>& asset) {
+            return asset->getUUID() == reference;
+          })) {
+        ++m_deleteReferencerCount;
+        break;
+      }
+    }
+  }
+  m_bOpenDeleteConfirmation = true;
+}
+
+/*
+ */
+void
+ContentAssetUI::deleteAssets()
+{
+  uint32 deleted = 0;
+  for (const SPtr<IAsset>& asset : m_assetsToDelete) {
+    if (!FileSystem::removeFile(asset->getFilePath())) {
+      CH_LOG_ERROR(ContentAssetUILog, "Failed to delete asset file: {0}", asset->getFilePath());
+      continue;
+    }
+    AssetInspectorUI::close(*asset);
+    SpriteAtlasEditorUI::close(*asset);
+    AnimationPreviewUI::close(*asset);
+    AnimationGraphEditorUI::close(*asset);
+    if (EditorSelection::getSelectedAsset() == asset) {
+      EditorSelection::setSelectedAsset(nullptr);
+    }
+    AssetThumbnails::forget(*asset);
+    static_cast<void>(AssetManager::instance().removeAsset(asset->getUUID()));
+    CH_LOG_DEBUG(ContentAssetUILog, "Deleted asset: {0}", asset->getName());
+    ++deleted;
+  }
+  if (deleted < m_assetsToDelete.size()) {
+    EditorNotifications::notify(NotificationLevel::Error, "Some assets were not deleted",
+                                "See the Output Log for the reason.");
+  }
+  else if (deleted > 1) {
+    ANSICHAR text[StringUtils::MAX_INTEGER_CHARS];
+    EditorNotifications::notifyBrief(NotificationLevel::Success, "Deleted assets",
+                                     StringUtils::toChars(text, deleted));
+  }
+  m_assetsToDelete.clear();
+  refreshAssets();
+}
+
+/*
+ */
+void
+ContentAssetUI::duplicateAssets(const Vector<SPtr<IAsset>>& assets)
+{
+  Vector<SPtr<IAsset>> copies;
+  AssetManager& assetManager = AssetManager::instance();
+  for (const SPtr<IAsset>& asset : assets) {
+    if (const SPtr<IAsset> copy = assetManager.duplicateAsset(asset)) {
+      copies.push_back(copy);
+    }
+  }
+  if (copies.size() < assets.size()) {
+    EditorNotifications::notify(NotificationLevel::Error, "Some assets were not duplicated",
+                                "See the Output Log for the reason.");
+  }
+  if (copies.empty()) {
+    return;
+  }
+  refreshAssets();
+  m_selectedAssets = copies;
+  m_selectionAnchor = copies.front();
+  m_selectedFolder = INVALID_FOLDER;
+  EditorSelection::setSelectedAsset(copies.back());
+  // One copy is renamed at once, as a new asset is.
+  if (copies.size() == 1 && passesFolderFilter(copies[0])) {
+    startInlineRename(copies[0]);
+  }
+}
+
+/*
+ */
+void
+ContentAssetUI::copyPaths(const Vector<SPtr<IAsset>>& assets) const
+{
+  String text;
+  for (const SPtr<IAsset>& asset : assets) {
+    if (!text.empty()) {
+      text += '\n';
+    }
+    text += asset->getAssetPath();
+    text += '/';
+    text += asset->getName();
+  }
+  ImGui::SetClipboardText(text.c_str());
+}
+
+/*
+ */
+const Vector<SPtr<IAsset>>&
+ContentAssetUI::findReferencers(const SPtr<IAsset>& asset)
+{
+  if (m_referencedAsset == asset) {
+    return m_referencers;
+  }
+  m_referencedAsset = asset;
+  m_referencers.clear();
+  for (const SPtr<IAsset>& other : m_assets) {
+    if (Algorithm::contains(other->getReferencedAssets(), asset->getUUID())) {
+      m_referencers.push_back(other);
+    }
+  }
+  Algorithm::sort(m_referencers, [](const SPtr<IAsset>& a, const SPtr<IAsset>& b) {
+    return StringUtils::compareIgnoreCase(a->getName(), b->getName()) < 0;
+  });
+  return m_referencers;
+}
+
+/*
+ * Only saved references: scripts and settings that name an asset by its path are not seen.
+ */
+void
+ContentAssetUI::renderReferencedByMenu(const SPtr<IAsset>& asset)
+{
+  const Vector<SPtr<IAsset>>& referencers = findReferencers(asset);
+  ANSICHAR label[64];
+  std::snprintf(label, sizeof(label), ICON_FA_SITEMAP "  Referenced By (%u)",
+                static_cast<uint32>(referencers.size()));
+  if (!ImGui::BeginMenu(label, !referencers.empty())) {
+    ImGui::SetItemTooltip("Assets that use this one. Scripts and settings that name it by its "
+                          "path are not listed.");
+    return;
+  }
+  for (const SPtr<IAsset>& referencer : referencers) {
+    ImGui::PushID(referencer.get());
+    const AssetIcon icon = UIHelpers::getIconFromAssetType(referencer);
+    ANSICHAR itemLabel[300];
+    std::snprintf(itemLabel, sizeof(itemLabel), "%s  %s", icon.icon, referencer->getName());
+    if (ImGui::MenuItem(itemLabel)) {
+      revealAsset(referencer);
+    }
+    ImGui::SetItemTooltip("%s/%s", referencer->getAssetPath(), referencer->getName());
+    ImGui::PopID();
+  }
+  ImGui::EndMenu();
+}
+
+/*
+ */
+void
+ContentAssetUI::handleArrowKeys()
+{
+  if (!m_bAreaFocused || m_isRenaming || ImGui::GetIO().WantTextInput ||
+      m_visibleAssets.empty()) {
+    return;
+  }
+  int32 step = 0;
+  if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow)) {
+    step = -1;
+  }
+  else if (ImGui::IsKeyPressed(ImGuiKey_RightArrow)) {
+    step = 1;
+  }
+  else if (ImGui::IsKeyPressed(ImGuiKey_UpArrow)) {
+    step = -m_gridColumns;
+  }
+  else if (ImGui::IsKeyPressed(ImGuiKey_DownArrow)) {
+    step = m_gridColumns;
+  }
+  if (step == 0) {
+    return;
+  }
+
+  const int32 count = static_cast<int32>(m_visibleAssets.size());
+  int32 current = -1;
+  const SPtr<IAsset>& active = EditorSelection::getSelectedAsset();
+  for (int32 i = 0; i < count && active; ++i) {
+    if (m_assets[m_visibleAssets[i]] == active) {
+      current = i;
+      break;
+    }
+  }
+  // Nothing shown is selected yet: the keys start at the first or the last asset.
+  const int32 target = current < 0 ? (step > 0 ? 0 : count - 1)
+                                   : Math::clamp(current + step, 0, count - 1);
+  const SPtr<IAsset>& asset = m_assets[m_visibleAssets[target]];
+  m_scrollToVisible = target;
+
+  if (!ImGui::GetIO().KeyShift || !m_selectionAnchor) {
+    selectOnlyAsset(asset);
+    return;
+  }
+  int32 anchor = target;
+  for (int32 i = 0; i < count; ++i) {
+    if (m_assets[m_visibleAssets[i]] == m_selectionAnchor) {
+      anchor = i;
+      break;
+    }
+  }
+  m_selectedAssets.clear();
+  for (int32 i = Math::min(anchor, target); i <= Math::max(anchor, target); ++i) {
+    if (i != target) {
+      m_selectedAssets.push_back(m_assets[m_visibleAssets[i]]);
+    }
+  }
+  m_selectedAssets.push_back(asset);
+  m_selectedFolder = INVALID_FOLDER;
+  EditorSelection::setSelectedAsset(asset);
+}
+
+/*
+ */
+void
+ContentAssetUI::importDroppedFiles()
+{
+  if (m_droppedFiles.empty()) {
+    return;
+  }
+  Vector<Path> files;
+  const AssetCodecManager& codecs = AssetCodecManager::instance();
+  for (const Path& dropped : m_droppedFiles) {
+    if (!FileSystem::isDirectory(dropped)) {
+      files.push_back(dropped);
+      continue;
+    }
+    // Files no importer reads are expected in a folder (notes, licenses), so they are skipped
+    // without a word.
+    FileSystem::forEachFileChildRecursive(dropped, [&files, &codecs](const Path& file) {
+      if (codecs.getCodecForExtension(file.getExtension())) {
+        files.push_back(file);
+      }
+    });
+  }
+  m_droppedFiles.clear();
+  if (files.empty()) {
+    EditorNotifications::notify(NotificationLevel::Warning, "Nothing to import",
+                                "No importer reads the dropped files.");
+    return;
+  }
+  ImportDialog::importFiles(files, getCurrentFolderPath());
+}
+
 } // namespace chEngineSDK

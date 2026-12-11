@@ -140,12 +140,23 @@ struct GamepadAxisEvent {
 };
 
 /**
+ * A file dropped on a window from the system's file manager, at x and y in the units of that
+ * window. pathIndex names it in DisplayEventHandle::getDroppedFile, because a path does not
+ * fit an event that is trivially copyable.
+ */
+struct FileDropEvent {
+  uint32 pathIndex;
+  float x;
+  float y;
+};
+
+/**
  * Every type is trivially copyable, so a frame's events live in one reused vector.
  */
 using DisplayEvent =
     Variant<CloseEvent, ResizeEvent, FocusEvent, KeyEvent, TextInputEvent, MouseButtonEvent,
             MouseMoveEvent, MouseWheelEvent, GamepadConnectionEvent, GamepadButtonEvent,
-            GamepadAxisEvent>;
+            GamepadAxisEvent, FileDropEvent>;
 
 static_assert(std::is_trivially_copyable_v<DisplayEvent>);
 

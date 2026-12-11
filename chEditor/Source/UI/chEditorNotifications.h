@@ -23,13 +23,13 @@ enum class NotificationLevel : uint8
 struct NotificationDesc
 {
   NotificationLevel level = NotificationLevel::Info;
-  String title;
-  String text;
+  String title{};
+  String text{};
   // 0 takes Editor.NotificationSeconds; errors ignore it and wait to be closed.
   float seconds = 0.0f;
   // A button under the text, such as "Open Folder"; none when the label is empty.
-  String actionLabel;
-  Function<void()> action;
+  String actionLabel{};
+  Function<void()> action{};
 };
 
 /**

@@ -136,6 +136,30 @@ TEST_CASE("chCore - Asset file start", "[Assets]")
     REQUIRE(AssetFile::readString(*result, text, 64));
     REQUIRE(text == "Slot");
     result->close();
+
+#if USING(CH_EDITOR)
+    // A duplicate: another UUID, the same data, the editor data changed by the caller.
+    const chEngineSDK::UUID copyId = chEngineSDK::UUID::createRandom();
+    const Path copy = root.join(Path("Rock_1.chAss"));
+    String seen;
+    const bool bCopied =
+        AssetFile::rewriteWithUUID(stripped, copy, copyId, [&seen](String& data) {
+          seen = data;
+          data = "[Asset]\nCreated=3\n";
+        });
+    REQUIRE(bCopied);
+    REQUIRE(seen == "[Asset]\nCreated=2\n");
+    result = FileSystem::openFile(copy);
+    REQUIRE(AssetFile::readInfo(*result, info));
+    REQUIRE(info.uuid == copyId);
+    REQUIRE(AssetFile::readReferences(*result, readReferences));
+    REQUIRE(readReferences.size() == 2);
+    REQUIRE(AssetFile::readEditorData(*result, &editorData));
+    REQUIRE(editorData == "[Asset]\nCreated=3\n");
+    REQUIRE(AssetFile::readString(*result, text, 64));
+    REQUIRE(text == "Slot");
+    result->close();
+#endif // USING(CH_EDITOR)
     FileSystem::removeAll(root);
   }
 }

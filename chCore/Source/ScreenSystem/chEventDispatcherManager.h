@@ -39,6 +39,8 @@ class CH_CORE_EXPORT EventDispatcherManager : public Module<EventDispatcherManag
   const Event<void()> OnClose;
   const Event<void(uint32, uint32)> OnResize;
   const Event<void(bool)> OnFocusChanged;
+  // The absolute path of a file dropped from the system, and where in the main window.
+  const Event<void(const Path&, float, float)> OnFileDropped;
 };
 
 } // namespace chEngineSDK

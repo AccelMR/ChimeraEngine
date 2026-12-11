@@ -832,6 +832,19 @@ FileSystem::getLastWriteTime(const Path& path)
   return error ? 0 : static_cast<int64>(time.time_since_epoch().count());
 }
 
+uint64
+FileSystem::getFileSize(const Path& path)
+{
+  VirtualPath virtualPath;
+  if (const Mount* mount = findArchiveMount(path, virtualPath)) {
+    const PakEntry* entry = mount->archive->findEntry(virtualPath.rest);
+    return entry ? entry->size : 0;
+  }
+  std::error_code error;
+  const auto size = fs::file_size(toFsPath(toRealPath(path, Access::Read)), error);
+  return error ? 0 : static_cast<uint64>(size);
+}
+
 bool
 FileSystem::isSubPath(const Path& basePath, const Path& path)
 {

@@ -88,6 +88,18 @@ class CH_CORE_EXPORT AssetFile
   NODISCARD static bool
   rewriteWithEditorData(const Path& source, const Path& destination, StringView editorData);
 
+#if USING(CH_EDITOR)
+  /**
+   * Writes source again into destination with uuid instead of its own, keeping its type,
+   * references and data byte for byte. editEditorData, when given, may change its editor data.
+   */
+  NODISCARD static bool
+  rewriteWithUUID(const Path& source,
+                  const Path& destination,
+                  const UUID& uuid,
+                  const Function<void(String&)>& editEditorData = nullptr);
+#endif // USING(CH_EDITOR)
+
   static void
   writeString(DataStream& stream, StringView text);
 

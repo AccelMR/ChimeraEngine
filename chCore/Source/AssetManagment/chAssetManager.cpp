@@ -824,6 +824,84 @@ AssetManager::removeFolder(const Path& folder)
   return true;
 }
 
+/*
+ * A copied script keeps the UUID line of the original, which the scan replaces with a new one.
+ */
+SPtr<IAsset>
+AssetManager::duplicateAsset(const SPtr<IAsset>& asset)
+{
+  if (!asset) {
+    return nullptr;
+  }
+  const Path folder(asset->getAssetPath());
+  String fileName = makeUniqueAssetName(folder, asset->getName());
+  fileName += asset->getFileExtension();
+  const Path file = folder.join(Path(fileName));
+
+  bool bCopied = false;
+  if (asset->isPlainFile()) {
+    bCopied = FileSystem::copyFile(asset->getFilePath(), file);
+  }
+  else {
+    bCopied = AssetFile::rewriteWithUUID(
+        asset->getFilePath(), file, UUID::createRandom(), [](String& editorData) {
+          ConfigFile config;
+          config.parse(editorData);
+          if (config.removeSection("Import")) {
+            editorData = config.toText();
+          }
+        });
+  }
+  if (!bCopied) {
+    CH_LOG_ERROR(AssetSystem, "Could not copy {0}", asset->getFilePath());
+    return nullptr;
+  }
+
+  const SPtr<IAsset> copy =
+      asset->isPlainFile() ? lazyLoadScriptFile(file) : lazyLoadAssetFile(file);
+  if (!copy) {
+    return nullptr;
+  }
+  m_assets[copy->getUUID()] = copy;
+  CH_LOG_DEBUG(AssetSystem, "Duplicated {0} as {1}", asset->getName(), copy->getName());
+  return copy;
+}
+
+/*
+ */
+SPtr<IAsset>
+AssetManager::replaceWithImported(const SPtr<IAsset>& target, const SPtr<IAsset>& imported)
+{
+  if (!target || !imported || target == imported || target->isPlainFile() ||
+      target->getAssetTypeId() != imported->getAssetTypeId()) {
+    CH_LOG_ERROR(AssetSystem, "Only an asset of the same type can replace another");
+    return nullptr;
+  }
+  if (!target->isUnloaded()) {
+    CH_LOG_ERROR(AssetSystem, "Cannot replace {0} while it is in use", target->getName());
+    return nullptr;
+  }
+
+  const Path targetFile = target->getFilePath();
+  const Path importedFile = imported->getFilePath();
+  if (!AssetFile::rewriteWithUUID(importedFile, targetFile, target->getUUID())) {
+    return nullptr;
+  }
+  static_cast<void>(removeAsset(imported->getUUID()));
+  if (!FileSystem::removeFile(importedFile)) {
+    CH_LOG_WARNING(AssetSystem, "Could not delete {0}", importedFile);
+  }
+
+  // Read again from the file, so its references and editor data are the new ones.
+  m_assets.erase(target->getUUID());
+  const SPtr<IAsset> replaced = lazyLoadAssetFile(targetFile);
+  if (!replaced) {
+    return nullptr;
+  }
+  m_assets[replaced->getUUID()] = replaced;
+  return replaced;
+}
+
 #endif // Editor-specific functionality
 
 /*

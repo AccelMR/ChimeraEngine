@@ -143,6 +143,15 @@ TEST_CASE("chUtilities - ConfigFile", "[Config]") {
     REQUIRE(copy.getValue("Empty", "Value")->empty());
   }
 
+  SECTION("removeSection drops one section, ignoring case") {
+    ConfigFile file;
+    file.parse("[Asset]\nCreated=1\n[Import]\nSource=a.png");
+    REQUIRE(file.removeSection("import"));
+    REQUIRE_FALSE(file.removeSection("Import"));
+    REQUIRE(file.getValue("Import", "Source") == nullptr);
+    REQUIRE(*file.getValue("Asset", "Created") == "1");
+  }
+
   SECTION("save and load") {
     const Path path = FileSystem::absolutePath(Path("chConfigFileTest/Test.ini"));
     ConfigFile file;

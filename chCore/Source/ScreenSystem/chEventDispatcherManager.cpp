@@ -12,6 +12,7 @@
 
 #include "chDisplayEventHandle.h"
 #include "chInputManager.h"
+#include "chPath.h"
 
 namespace chEngineSDK {
 
@@ -27,6 +28,9 @@ EventDispatcherManager::dispatchEvents(const DisplayEventHandle& eventHandler)
     }
     else if (std::holds_alternative<CloseEvent>(event)) {
       OnClose();
+    }
+    else if (const FileDropEvent* drop = std::get_if<FileDropEvent>(&event)) {
+      OnFileDropped(Path(eventHandler.getDroppedFile(drop->pathIndex)), drop->x, drop->y);
     }
     else {
       // Focus is both: the window listeners care, and the input state must release what

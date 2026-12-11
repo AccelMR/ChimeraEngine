@@ -42,6 +42,15 @@ class CH_CORE_EXPORT DisplayEventHandle
   }
 
   /**
+   * The path of a FileDropEvent of this frame, as the platform gives it (absolute, UTF-8).
+   */
+  NODISCARD FORCEINLINE const String&
+  getDroppedFile(uint32 pathIndex) const noexcept
+  {
+    return m_droppedFiles[pathIndex];
+  }
+
+  /**
    * The callback receives every native event before the engine turns it into its own.
    * With SDL3 the Any holds a const SDL_Event*, so no event is copied.
    */
@@ -57,6 +66,7 @@ class CH_CORE_EXPORT DisplayEventHandle
  private:
   // Keeps its memory between frames.
   Vector<DisplayEvent> m_events;
+  Vector<String> m_droppedFiles;
 
   // Closing this window closes the application. Other windows (ImGui panels dragged out of
   // it) handle their own close requests, and while they exist the platform sends no quit.

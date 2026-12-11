@@ -54,17 +54,17 @@ struct PaletteEntry {
   EntryKind kind = EntryKind::Command;
   int32 score = 0;
   const ANSICHAR* icon = "";
-  String label;
-  String detail;
+  String label{};
+  String detail{};
   const EditorCommand* command = nullptr;
-  UUID id;
+  UUID id = UUID::null();
 };
 
 struct RecentPick {
   EntryKind kind = EntryKind::Command;
   // Command id or console name; assets and objects use the UUID.
-  String name;
-  UUID id;
+  String name{};
+  UUID id = UUID::null();
 };
 
 struct PaletteState {

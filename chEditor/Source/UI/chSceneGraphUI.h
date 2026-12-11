@@ -26,16 +26,16 @@ class PrefabAsset;
  */
 struct SceneGraphCreateEntry {
   // Command id: "Create.PointLight".
-  String id;
+  String id{};
   // The command's name: "Create Point Light".
-  String commandName;
+  String commandName{};
   // The menu item: "Point Light" inside a submenu, "Create Empty" outside.
-  String menuLabel;
+  String menuLabel{};
   const ANSICHAR* icon = "";
   // Entries sharing a submenu sit inside it; null for none.
   const ANSICHAR* submenu = nullptr;
   // parent is null for a root object.
-  Function<SPtr<GameObject>(Scene&, GameObject*)> create;
+  Function<SPtr<GameObject>(Scene&, GameObject*)> create{};
 };
 
 /**

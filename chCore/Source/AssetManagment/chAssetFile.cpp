@@ -113,12 +113,16 @@ AssetFile::readEditorData(DataStream& stream, String* outText)
   return readBytes(stream, outText->data(), length);
 }
 
+namespace {
 /*
+ * Keeps the type, the references and the data of source byte for byte. A null uuid keeps the
+ * file's own; editEditorData gets the file's editor data and may change it.
  */
 bool
-AssetFile::rewriteWithEditorData(const Path& source,
-                                 const Path& destination,
-                                 StringView editorData)
+rewriteFile(const Path& source,
+            const Path& destination,
+            const UUID* uuid,
+            const Function<void(String&)>& editEditorData)
 {
   // Read whole first, so the destination may be the source.
   Vector<uint8> bytes = FileSystem::fastRead(source);
@@ -130,19 +134,24 @@ AssetFile::rewriteWithEditorData(const Path& source,
   MemoryDataStream input(bytes.data(), bytes.size(), false);
   AssetFileInfo info;
   Vector<UUID> references;
-  if (!readInfo(input, info) || !readReferences(input, references) ||
-      !readEditorData(input, nullptr)) {
+  String editorData;
+  if (!AssetFile::readInfo(input, info) || !AssetFile::readReferences(input, references) ||
+      !AssetFile::readEditorData(input, &editorData)) {
     CH_LOG_ERROR(AssetSystem, "Could not read the asset file {0}", source);
     return false;
   }
   const SIZE_T dataStart = input.tell();
+  if (editEditorData) {
+    editEditorData(editorData);
+  }
 
   SPtr<DataStream> output = FileSystem::createAndOpenFile(destination);
   if (!output) {
     CH_LOG_ERROR(AssetSystem, "Could not write {0}", destination);
     return false;
   }
-  writeStart(*output, info.uuid, info.assetType, references, editorData);
+  AssetFile::writeStart(*output, uuid ? *uuid : info.uuid, info.assetType, references,
+                        editorData);
   const SIZE_T dataSize = bytes.size() - dataStart;
   const bool bWritten =
       dataSize == 0 || output->write(bytes.data() + dataStart, dataSize) == dataSize;
@@ -152,6 +161,31 @@ AssetFile::rewriteWithEditorData(const Path& source,
   }
   return bWritten;
 }
+} // namespace
+
+/*
+ */
+bool
+AssetFile::rewriteWithEditorData(const Path& source,
+                                 const Path& destination,
+                                 StringView editorData)
+{
+  return rewriteFile(source, destination, nullptr,
+                     [editorData](String& text) { text = String(editorData); });
+}
+
+#if USING(CH_EDITOR)
+/*
+ */
+bool
+AssetFile::rewriteWithUUID(const Path& source,
+                           const Path& destination,
+                           const UUID& uuid,
+                           const Function<void(String&)>& editEditorData)
+{
+  return rewriteFile(source, destination, &uuid, editEditorData);
+}
+#endif // USING(CH_EDITOR)
 
 /*
  */

@@ -34,6 +34,28 @@ class ImportDialog
   open(IAssetCodec& codec, const Path& assetFolder);
 
   /**
+   * Imports files the user already picked (dropped from the system's file manager), one
+   * after the other, each with its options. The codec comes from the extension; files no
+   * codec reads are reported and skipped.
+   */
+  static void
+  importFiles(Span<const Path> files, const Path& assetFolder);
+
+  /**
+   * True when reimport can run on the asset now; otherwise outReason says why.
+   */
+  NODISCARD static bool
+  canReimport(const IAsset& asset, const ANSICHAR*& outReason);
+
+  /**
+   * Imports the asset's source file again with the options it was imported with (shown
+   * first, so they can change), and puts the result in the asset's file: its UUID stays, so
+   * everything that uses it keeps doing so.
+   */
+  static void
+  reimport(const SPtr<IAsset>& asset);
+
+  /**
    * Draws the options while a file waits for them and the progress of a running import.
    * Call once per frame, after the panels.
    */

@@ -33,12 +33,12 @@ static_assert(sizeof(kAlphaModeNames) / sizeof(kAlphaModeNames[0])
  * How one named value of Material is shown.
  */
 struct ValueRow {
-  const ANSICHAR* name;
-  const ANSICHAR* label;
-  float minimum;
-  float maximum;
+  const ANSICHAR* name = "";
+  const ANSICHAR* label = "";
+  float minimum = 0.0f;
+  float maximum = 0.0f;
   // A drag instead of a slider, for values without a natural top.
-  bool bDrag;
+  bool bDrag = false;
 };
 
 constexpr ValueRow kValueRows[] = {

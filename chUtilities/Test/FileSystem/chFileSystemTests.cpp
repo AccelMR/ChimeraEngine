@@ -342,6 +342,8 @@ TEST_CASE("chUtilities - FileSystem", "[FileSystem]") {
     const Vector<uint8> readBack = FileSystem::fastRead(Path("chFileSystemTestDir/a/b/f.bin"));
     REQUIRE(readBack.size() == 3);
     REQUIRE(readBack[2] == 3);
+    REQUIRE(FileSystem::getFileSize(Path("chFileSystemTestDir/a/b/f.bin")) == 3);
+    REQUIRE(FileSystem::getFileSize(Path("chFileSystemTestDir/missing.bin")) == 0);
 
     REQUIRE_FALSE(FileSystem::remove(Path("chFileSystemTestDir/a")));
 

@@ -280,6 +280,7 @@ void
 DisplayEventHandle::update()
 {
   m_events.clear();
+  m_droppedFiles.clear();
 
   SDL_Event event;
   while (SDL_PollEvent(&event)) {
@@ -323,6 +324,16 @@ DisplayEventHandle::update()
                                        .bRepeat = event.key.repeat});
       }
     } break;
+
+    case SDL_EVENT_DROP_FILE:
+      if (event.drop.data) {
+        m_events.emplace_back(
+            FileDropEvent{.pathIndex = static_cast<uint32>(m_droppedFiles.size()),
+                          .x = event.drop.x,
+                          .y = event.drop.y});
+        m_droppedFiles.emplace_back(event.drop.data);
+      }
+      break;
 
     case SDL_EVENT_TEXT_INPUT:
       if (event.text.text && event.text.text[0] != '\0') {
